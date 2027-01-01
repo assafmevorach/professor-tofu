@@ -7,34 +7,52 @@ import {createHash} from "node:crypto";
 const old=readFileSync(new URL("../../worker/worker.js",import.meta.url),"utf8");
 assert.equal(createHash("sha256").update(old).digest("hex"),"64d8588c419e8f045af6b66e1abccab9a3e70671f2ce8d3e693ece582cd8291e","review any baseline change before testing");
 const next=readFileSync(new URL("../candidate.mjs",import.meta.url),"utf8");
-import {dualProtocol} from "./bridge.mjs";
-const dual=dualProtocol(old,next);
+const limited=readFileSync(new URL("../r1-limited.mjs",import.meta.url),"utf8");
+const full=readFileSync(new URL("../r1-full.mjs",import.meta.url),"utf8");
+const manifest=JSON.parse(readFileSync(new URL("../manifest.json",import.meta.url),"utf8"));
+for(const [name,source] of [["limited",limited],["full",full]]){
+ assert.equal(createHash("sha256").update(source).digest("hex"),manifest.artifacts["r1-"+name+".mjs"]);
+}
 const token="z".repeat(40);
 let blocked=0;
-const options=(front,back)=>({
-  name:"simulation",compatibilityDate:"2026-07-30",modules:true,
-  script:front.replace("export default {","const router = {").replace("export class BotState","class Unused")+
-  "\nexport default {async fetch(req,e){e.AI={run:async()=>({response:'synthetic'})};try{return await router.fetch(req,e)}catch{return new Response(null,{status:502})}}};"+
-  "\nexport {BotState} from './state.mjs';",
-  modulesRoot:process.cwd(),scriptPath:process.cwd()+"/handler.mjs",
-  durableObjects:{BOT:{className:"BotState",useSQLite:true}},
-  bindings:{GROUP_MEMBERS:"11,12,13",ALLOW_GROUP:"-22",ALLOW_PRIVATE:"11",BOT_USERNAME:"sample_bot",
-    WEBHOOK_SECRET:token,FREE_ONLY:"confirmed"},
-  outboundService:()=>{blocked++;return new Response(null,{status:403})},
-});
+const started=Promise.withResolvers(), resume=Promise.withResolvers();
 function version(front,back){
- const o=options(front,back);
- o.modules=[{type:"ESModule",path:o.scriptPath,contents:o.script},
- {type:"ESModule",path:process.cwd()+"/state.mjs",contents:back.replace("this.ctx = ctx; this.env = env;", "env.AI={run:async()=>({response:'synthetic'})}; this.ctx = ctx; this.env = env;")}];
- delete o.script; delete o.scriptPath;
- return o;
+ const entry=`
+ import router from './front.mjs';
+ import {BotState as State} from './state.mjs';
+ const ai=e=>({run:async(model,input)=>{
+   if(model!=="@cf/google/gemma-4-26b-a4b-it")throw Error("unexpected model");
+   if(JSON.stringify(input).includes("slow-fixture"))await e.BARRIER.fetch("https://fixture.invalid/hold");
+   return {response:"synthetic"};
+ }});
+ export default {async fetch(req,e){try{return await router.fetch(req,{...e,AI:ai(e)})}catch{return new Response(null,{status:502})}}};
+ export class BotState extends State {
+   constructor(ctx,env){super(ctx,{...env,AI:ai(env)})}
+   async fetch(req){return super.fetch(req)}
+   async alarm(){return super.alarm()}
+ }`;
+ return {name:"simulation",compatibilityDate:"2026-07-30",modulesRoot:process.cwd(),
+   modules:[["handler",entry],["front",front],["state",back]].map(([name,contents])=>
+     ({type:"ESModule",path:process.cwd()+"/"+name+".mjs",contents})),
+   durableObjects:{BOT:{className:"BotState",useSQLite:true}},
+   bindings:{GROUP_MEMBERS:"11,12,13",ALLOW_GROUP:"-22",ALLOW_PRIVATE:"11",BOT_USERNAME:"sample_bot",
+     WEBHOOK_SECRET:token,ADMIN_SECRET:"b".repeat(40),FREE_ONLY:"confirmed"},
+   serviceBindings:{BARRIER:async()=>{started.resolve();await resume.promise;return new Response(null,{status:204})}},
+   outboundService:()=>{blocked++;return new Response(null,{status:403})}};
 }
 const mf=new Miniflare(version(old,old));
 async function send(id,text="tofu hello"){
  const r=await mf.dispatchFetch("https://local.invalid/webhook",{method:"POST",headers:{"X-Telegram-Bot-Api-Secret-Token":token},
- body:JSON.stringify({update_id:id,message:{message_id:id,chat:{id:-22,type:"group"},from:{id:12},text}})});
+ body:JSON.stringify({update_id:id,message:{message_id:id,chat:{id:-22,type:"group"},from:{id:id>=25?13:12},text}})});
  const j=await r.json().catch(()=>({}));
  return [r.status,j.method||"none",j.text||""];
+}
+async function checkAuth(){
+ for(const [path,key] of [["webhook",null],["admin/state",token],["admin/clear",token]]){
+   const headers=key?{"X-Tofu-Admin":key}:{};
+   const res=await mf.dispatchFetch("https://local.invalid/"+path,{method:"POST",headers,body:"{}"});
+   assert.equal(res.status,path==="admin/clear"?404:403);
+ }
 }
 try{
  const reply=[200,"sendMessage","synthetic"];
@@ -57,26 +75,64 @@ try{
  assert.deepEqual(await send(4),reply);
  assert.deepEqual(await send(5),reply);
  console.log("unbridged incompatibility reproduced and retries passed");
- // Bridge A uses the original front. Bridge B uses the candidate front.
- await mf.setOptions(version(old,dual));
+
+ // Use the unmodified built artifacts as separate modules. Only the test entry
+ // injects a fake AI binding. Old/new combinations model independently routed requests.
+ await mf.setOptions(version(limited,old));
  assert.deepEqual(await send(20),reply);
- await mf.setOptions(version(next,dual));
+ assert.equal((await send(29,"/forget"))[0],503);
+ await mf.setOptions(version(old,limited));
  assert.deepEqual(await send(20),skip);
  assert.deepEqual(await send(21),reply);
- await mf.setOptions(version(old,dual));
+ await mf.setOptions(version(limited,limited));
  assert.deepEqual(await send(21),skip);
- assert.deepEqual(await send(22),reply);
- console.log("bridge A -> B -> A: replies and duplicate suppression passed");
- await mf.setOptions(version(next,dual));
- const dup=await Promise.all([send(6),send(6)]);
+ await checkAuth();
+ assert.match((await send(29,"/forget"))[2],/Cleared/);
+ assert.equal((await (await mf.dispatchFetch("https://local.invalid/health")).json()).profile,"limited");
+ const activity=async()=> (await mf.dispatchFetch("https://local.invalid/admin/state",{method:"POST",headers:{"X-Tofu-Admin":"b".repeat(40)}})).json();
+ assert.deepEqual(await activity(),{last_ts:null});
+ assert.deepEqual(await send(22,"casual conversation"),skip);
+ await mf.setOptions(version(full,limited));
+ assert.deepEqual(await send(23),reply);
+ await mf.setOptions(version(limited,full));
+ assert.deepEqual(await send(23),skip);
+ assert.deepEqual(await send(24),skip); // sixth direct turn in a minute
+ assert.deepEqual(await send(25),reply);
+ await mf.setOptions(version(full,full));
+ assert.deepEqual(await send(25),skip);
+ await checkAuth();
+ const health=await (await mf.dispatchFetch("https://local.invalid/health")).json();
+ assert.equal(health.profile,"full"); assert.equal(health.harness_hash,manifest.harness);
+ assert.equal(health.ok,true);
+ assert.ok((await activity()).last_ts>0);
+ console.log("both packaged profiles and all adjacent mixed-version pairs passed");
+ const internal=async(path,body)=>{
+   const ns=await mf.getDurableObjectNamespace("BOT");
+   return ns.get(ns.idFromName("tofu")).fetch("https://do/"+path,{method:"POST",body:JSON.stringify(body)});
+ };
+ const pending=send(30,"tofu slow-fixture");
+ await Promise.race([started.promise,new Promise((_,reject)=>setTimeout(()=>reject(Error("barrier timeout")),3000).unref())]);
+ assert.equal((await (await internal("dedupe",{update_id:30})).json()).fresh,false);
+ await internal("memory",{action:"clear",chat_id:"-22"});
+ await internal("add",{role:"model",text:"late",chat_id:"-22"});
+ resume.resolve();
+ assert.deepEqual(await pending,skip);
+ assert.equal((await internal("img-put",{})).status,404);
+ console.log("legacy deletion invalidated a pending full response and old image writes were refused");
+ await mf.setOptions(version(limited,limited));
+ assert.deepEqual(await send(30),skip);
+ assert.deepEqual(await send(31),reply);
+ assert.deepEqual(await send(32,"ordinary message"),skip);
+ assert.deepEqual(await activity(),{last_ts:null});
+ console.log("rollback to limited package passed");
+ await mf.setOptions(version(full,full));
+ const dup=await Promise.all([send(36),send(36)]);
  assert.equal(dup.filter(x=>x[1]==="sendMessage").length,1);
- const ns=await mf.getDurableObjectNamespace("BOT");
- const state=ns.get(ns.idFromName("tofu"));
- const ask=async n=>(await state.fetch("https://do/gemma-claim",{method:"POST",body:JSON.stringify({estimate:n})})).json();
+ const ask=async n=>(await internal("gemma-claim",{estimate:n})).json();
  assert.equal((await ask(8000)).ok,false);
  assert.equal((await ask(1)).ok,true);
- await mf.setOptions(version(old,dual));
- assert.deepEqual(await send(6),skip);
+ await mf.setOptions(version(limited,limited));
+ assert.deepEqual(await send(36),skip);
  assert.equal(blocked,0);
- console.log("concurrent duplicate passed and zero remote calls");
-}finally{await mf.dispose()}
+ console.log("concurrent duplicate, shared budget and zero remote calls passed");
+}finally{resume.resolve();await mf.dispose()}

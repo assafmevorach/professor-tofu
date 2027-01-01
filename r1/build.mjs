@@ -7,3 +7,20 @@ const worker=read("worker/worker.js").replace('"__HARNESS_MD__"',()=>JSON.string
   .replace('"__HARNESS_HASH__"',JSON.stringify(hash));
 writeFileSync(new URL("candidate.mjs",import.meta.url),worker,{mode:0o600});
 console.log("Local build only. Harness",hash,"Worker SHA256",createHash("sha256").update(worker).digest("hex"));
+
+import {dualProtocol} from "./verification/bridge.mjs";
+const baseline=read("../worker/worker.js");
+const digest=s=>createHash("sha256").update(s).digest("hex");
+if(digest(baseline)!=="64d8588c419e8f045af6b66e1abccab9a3e70671f2ce8d3e693ece582cd8291e")
+  throw Error("Baseline changed. Recheck compatibility before packaging");
+const manifest={harness:hash,baseline:digest(baseline),artifacts:{}};
+for(const profile of ["limited","full"]){
+  const file="r1-"+profile+".mjs";
+  const code=dualProtocol(baseline,worker.replace('const PROFILE = "full";','const PROFILE = "'+profile+'";'));
+  if(!code.includes('const PROFILE = "'+profile+'";') || /GEMINI_API_KEY|generativelanguage|leonardo|sendPhoto|__HARNESS_/.test(code))
+    throw Error("Unexpected package contents");
+  writeFileSync(new URL(file,import.meta.url),code,{mode:0o600});
+  manifest.artifacts[file]=digest(code);
+}
+writeFileSync(new URL("manifest.json",import.meta.url),JSON.stringify(manifest,null,2)+"\n",{mode:0o600});
+console.log("Local packages",manifest);

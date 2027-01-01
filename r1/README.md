@@ -1,38 +1,40 @@
-# Release 1 review candidate
+# Release 1 • review candidate
 
-This directory is an isolated experiment against commit 458bd05. The normal Worker entry point and deployment scripts are unchanged. Do not deploy the simulation or the standalone candidate as a rolling upgrade.
+This folder builds two standalone Worker modules locally from the four harness files. The production entry point, route and deployment scripts are unchanged. No command below deploys anything. Only the two modules named in manifest.json are release candidates. candidate.mjs is an intermediate test input.
 
-## Offline verification
+## Reproduce the checks
 
-Use Node 24. The first two commands require no dependencies. The npm install downloads the local simulator. All inference, Telegram updates and storage in the tests are synthetic.
+From this directory use Node 24 and Python 3. Only dependency installation needs network access. Review the pinned baseline before running the simulation.
 
 ```sh
-cd r1
 node build.mjs
 node --test tests/r1.test.mjs
+python -B tests/check_adapters.py
 cd verification
 npm install --ignore-scripts --no-audit --no-fund
 node verify.mjs
 ```
 
-The simulator checks the SHA-256 of the baseline before running it. Inspect a changed baseline before updating that check. Miniflare 4.20260730.0 runs workerd at compatibility date 2026-07-30. Production compatibility dates can differ. No account login or credentials are needed. Never configure a remote binding for these tests.
+The build refuses a changed baseline. Miniflare 4.20260730.0 loads the generated modules without changing their source. A local wrapper supplies a fake model and a barrier for concurrent deletion. All external requests are blocked. The simulator uses compatibility date 2026-07-30. Rehearse on the intended production date before deployment. Tests do not exercise actual Telegram delivery, billing, model quality or a Cloudflare control-plane rollback.
 
-## Findings
+## Packages
 
-- A clean switch to R1 and back preserved completed update IDs and fresh replies in local SQLite.
-- Serving one version of the router with the other version of the state object fails. The old router expects separate dedupe, history and rate routes. R1 expects a single turn route. A successful retry after the switch does not guarantee delivery.
-- The experimental bridge retains the old internal protocol while adding the new one. The test pairs it with each router, switches back, verifies dedupe and checks the shared inference reservation. It simulates version combinations, not a live rollout or an in-flight object eviction.
-- The candidate removes automatic model-provider fallback. It uses an operator Free-plan attestation, estimated reservations and a separate social limit. It cannot verify billing or account-wide usage. Never treat the estimate as a spend guarantee.
-- R1 filters senders before storage, separates DM and group by chat key, uses explicit lasting notes and external search, and supports opt-in vision. Image generation is off. The original harness contains broader behavior descriptions. The new runtime policy takes precedence.
+| Output | Intended use |
+|---|---|
+| r1-limited.mjs | First stage and immediate fallback. Direct text, no history in inference, no new conversation content stored, no proactive replies, no photo analysis, no external search. /forget remains available on the R1 object. The timer sees null activity. |
+| r1-full.mjs | Normal operation including proactive participation, explicit lasting notes, bounded history, opt-in vision and explicit search. |
+| manifest.json | SHA-256 digests of both modules and pinned baseline, plus the harness fingerprint. |
 
-## Release gates
+Both profiles keep the same named SQLite object and support the prior router's internal request format. The translation layer discards old history writes and refuses image storage. It cannot stop an old router already running from calling its own providers. Neither package contains a generation provider or Gemini fallback. Never use the old public router as a privacy-safe fallback.
 
-Keep this branch for review. The test harness injects a fake model. A production bridge still needs packaging, review of old-router privacy and provider paths, overlap tests with requests already in flight, confirmation of matching bindings, account usage and return-version eligibility, and matching health and scheduler clients. The old router can still invoke its legacy fallback if configured. A code rollback cannot restore deleted data or undo disclosure. Avoid any migration or webhook change during this transition.
+## Binding contract
 
-## Optional photo analysis
+Preserve the original Worker name, webhook, AI, BOT, BotState class, object name and compatibility settings. Supply WEBHOOK_SECRET and a separate ADMIN_SECRET of at least 32 characters through secure configuration. ALLOW_GROUP and ALLOW_PRIVATE each contain one chat ID. GROUP_MEMBERS holds three comma-separated participant IDs including the DM owner in a stable order. BOT_USERNAME excludes the @ sign. No IDs or tokens belong in the repository.
 
-Image generation is out of scope. The R1 router has no generator or public image endpoint. The baseline router used for rollback testing still contains legacy functionality. Never treat it as a safe image-generation kill switch.
+FREE_ONLY=confirmed is an operator attestation after checking Workers Free and the post-refresh bill. OTHER_NEURONS reserves capacity for other usage. Reject a release if remaining capacity is uncertain. The shared ledger includes previous text counters but cannot reconstruct earlier unmetered work. First activate in a fresh UTC window with verified capacity and no competing tests. Local estimates, timeouts and a daily reserve do not guarantee a billing outcome. If a nonzero external reserve is configured, the transitional old-object text handler declines inference.
 
-With VISION=on and a securely configured BOT_TOKEN, address the bot in a photo caption or reply to an eligible participant photo with /analyze and a question. GROUP_VISION=on separately enables unsolicited group photo assessment under the speaking and budget limits. Leave it off for request-only processing. Use of vision consumes shared inference capacity.
+Optional SEARCH=on enables explicit /search and /weather queries. Use only public terms. VISION=on requires a secure BOT_TOKEN for addressed photos. GROUP_VISION=on additionally enables unsolicited photo assessments. Photos, captions and vision responses stay out of persistent chat history. Image generation is excluded. Recent history is chat-keyed. /remember is explicit. Older notes remain inspectable and excluded from prompts. /forget removes active context and notes and invalidates queued or pending local turns.
 
-R1 passes just the current question, speaker labels and image with the policy prompt. It omits conversation history, stored notes and the quoted caption. It does not write photo turns into message history. Operational metadata such as update ID, activity time and budget reservations still persists. Photos are never sent to a search provider. The synthetic tests check routing, privacy and failure handling, without measuring model accuracy.
+## Operations
+
+See [REVIEW.md](REVIEW.md) for approval gates, the staged transition and recovery constraints. The companion adapter reads the existing local monitor or timer as text and prints a replacement for private review. The generated scripts use existing live integrations if executed. Do not run them during offline checks. Configure TOFU_PROFILE to match the serving profile and TOFU_ADMIN_SECRET to match ADMIN_SECRET in the private scheduler environment. The monitor checks release, profile and expected harness. Keep one schedule only.
