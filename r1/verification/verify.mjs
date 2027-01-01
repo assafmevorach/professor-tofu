@@ -148,7 +148,7 @@ try{
  let requests=0;
  for(const [profile,code,id] of [["limited",limited,93],["full",full,94],["limited",limited,95]]){
    const options=version(code,code);
-   Object.assign(options.bindings,{INFERENCE_MODE:"account",HOST_FREE:"confirmed",TRIAL_BUDGET:"one-time",
+   Object.assign(options.bindings,{R2:"on",OWNER_DM:"on",INFERENCE_MODE:"account",HOST_FREE:"confirmed",TRIAL_BUDGET:"one-time",
      TOFU_INFERENCE_ACCOUNT:"b".repeat(32),TOFU_INFERENCE_TOKEN:"x".repeat(40)});
    delete options.bindings.FREE_ONLY;
    options.outboundService=async req=>{
