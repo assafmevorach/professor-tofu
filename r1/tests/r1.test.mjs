@@ -525,7 +525,7 @@ test("R2 quotes, untrusted commands and sensitive details do not create lasting 
  await send("I like coffee?",dm);
  await send("My diagnosis is private");
  await send("I love bread",{forward_origin:{}});
- assert.equal(rows("SELECT * FROM notes WHERE key LIKE 'r1-memory:%'").length,0);
+ assert.equal(rows("SELECT * FROM notes WHERE key LIKE 'r2-cues:%'").length,0);
 });
 test("R2 revisits a related plan after three days, once, and closes it",async t=>{
  let clock=Date.now();t.mock.method(Date,"now",()=>clock);
@@ -544,10 +544,10 @@ test("R2 keeps explicit notes, expires plans and preferences even when idle",asy
  let clock=Date.now();t.mock.method(Date,"now",()=>clock);
  const {send,state,rows}=r2setup();
  await send("/remember tea");await send("אני רוצה לקנות מטחנה");await send("I love coffee");
- const raw=()=>rows("SELECT value FROM notes WHERE key LIKE 'r1-memory:%'")[0].value;
+ const raw=()=>rows("SELECT value FROM notes WHERE key LIKE 'r2-cues:%'")[0]?.value||"";
  assert.match(raw(),/grinder/);clock+=15*86400000;await state.alarm();
  assert.doesNotMatch(raw(),/grinder/);assert.match(raw(),/coffee/);
- clock+=76*86400000;await state.alarm();assert.doesNotMatch(raw(),/coffee/);assert.match(raw(),/tea/);
+ clock+=76*86400000;await state.alarm();assert.doesNotMatch(raw(),/coffee/);assert.match((await json(send("/memory"))).text,/tea/);
 });
 test("R2 style corrections persist per speaker and /forget clears them across rollback",async()=>{
  const {env,send,calls}=r2setup();
@@ -574,4 +574,47 @@ test("R2 unsolicited replies require a deliberate join and preserve cooldown",as
  result="JOIN: Peer-0123456789abcdef";assert.equal((await ask()).method,undefined);
  result="JOIN: What observation would separate simulation from experience?";
  assert.equal((await ask()).text,result.slice(6));assert.equal((await ask()).method,undefined);
+});
+
+test("R2 manual store, compatibility rollback and old reset cannot reveal automatic cues",async()=>{
+ const {send,sql,env,calls,rows,state}=r2setup();
+ await send("I love espresso");
+ assert.equal(rows("SELECT * FROM notes WHERE key LIKE 'r1-memory:%'").length,0);
+ sql.exec("DELETE FROM msgs");
+ env.R2="off";
+ assert.doesNotMatch((await json(send("/memory"))).text,/espresso|~2/);
+ await send("tofu hello");assert.doesNotMatch(JSON.stringify(calls.at(-1)),/espresso|~2/);
+ sql.exec("INSERT INTO r1_epoch VALUES('-22',1)");
+ env.R2="on";assert.doesNotMatch((await json(send("/people"))).text,/espresso/);
+ await state.alarm();assert.equal(rows("SELECT * FROM notes WHERE key LIKE 'r2-cues:%'").length,0);
+});
+test("R2 learning opt-out is per speaker, removes cues and survives chat resets",async()=>{
+ const {send}=r2setup();const other={from:{id:13}};
+ await send("I like coffee");await send("I like bread",other);
+ assert.doesNotMatch((await json(send("/people",other))).text,/coffee/);
+ await send("/learning off");await send("I like bread");
+ assert.doesNotMatch((await json(send("/people"))).text,/coffee|bread/);
+ assert.match((await json(send("/people",other))).text,/bread/);
+ await send("/forget");await send("I like bread");
+ assert.match((await json(send("/learning"))).text,/off for you/);
+ assert.doesNotMatch((await json(send("/people"))).text,/bread/);
+});
+
+test("health detects inconsistent DM and learning flags",async()=>{
+ const {env}=r2setup();
+ for(const key of ["R2","OWNER_DM"]){
+   const r=await worker.fetch(new Request("https://local.invalid/health"),{...env,[key]:"off"});
+   assert.equal(r.status,503);
+ }
+});
+test("two other members cannot evict a quiet speaker's preference",async()=>{
+ const {send,calls}=r2setup();
+ await send("tofu stop interrupting");
+ for(const id of [11,13]){
+   for(const s of ["coffee","coffee grinder","espresso","bread","sourdough","art","philosophy","consciousness","ai","vegan cooking"])
+     await send("I like "+s,{from:{id}});
+   for(const s of ["grinder","espresso","bread","sourdough"])await send("I am going to try "+s,{from:{id}});
+ }
+ assert.match((await json(send("/people"))).text,/quiet/);
+ const n=calls.length;await send("How do we know what consciousness is?");assert.equal(calls.length,n);
 });

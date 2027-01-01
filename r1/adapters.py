@@ -4,13 +4,14 @@ from pathlib import Path
 
 HEALTH = '''    import os
     expected = os.environ.get("TOFU_PROFILE", "full")
-    if expected not in ("limited", "full") or h.get("profile") != expected or h.get("release") != "r1":
+    release = os.environ.get("TOFU_RELEASE", "r1")
+    if release not in ("r1","r2") or expected not in ("limited", "full") or h.get("profile") != expected or h.get("release") != release:
         problems.append("unexpected Worker version or profile")
     if not h.get("brain"):
         problems.append("brain binding unavailable")
-    if h.get("release") == "r1":
+    if h.get("release") in ("r1","r2"):
         if h.get("harness_hash") != "EXPECTED_HASH" or h.get("build") != "EXPECTED_BUILD":
-            problems.append("unexpected R1 harness")
+            problems.append("unexpected harness or build")
     elif not h.get("search"):
         problems.append("unexpected legacy health response")
 '''

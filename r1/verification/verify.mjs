@@ -45,7 +45,7 @@ function version(front,back){
 const mf=new Miniflare(version(old,old));
 async function send(id,text="tofu hello"){
  const r=await mf.dispatchFetch("https://local.invalid/webhook",{method:"POST",headers:{"X-Telegram-Bot-Api-Secret-Token":token},
- body:JSON.stringify({update_id:id,message:{message_id:id,date:Math.floor(Date.now()/1000)+id,chat:{id:-22,type:"group"},from:{id:id>=93?14:id===21||id>=90?11:id>=25?13:12},text}})});
+ body:JSON.stringify({update_id:id,message:{message_id:id,date:Math.floor(Date.now()/1000)+id,chat:{id:-22,type:"group"},from:{id:id>=96?15:id>=93?14:id===21||id>=90?11:id>=25?13:12},text}})});
  const j=await r.json().catch(()=>({}));
  return [r.status,j.method||"none",j.text||""];
 }
@@ -164,5 +164,19 @@ try{
    assert.deepEqual(await send(id),skip);
  }
  assert.equal(attempts,before);assert.equal(requests,3);
+ if(process.env.R1_BASELINE){
+   const prior=readFileSync(process.env.R1_BASELINE,"utf8");
+   assert.equal(createHash("sha256").update(prior).digest("hex"),"bac65cecfe0ee8171c79f65b634b9084c214ae9389df838f79562f0a9f47778e");
+   const current=version(full,full);current.bindings.R2="on";
+   await mf.setOptions(current);
+   await send(96,"tofu I like espresso");
+   assert.match((await send(97,"/people"))[2],/espresso/);
+   await mf.setOptions(version(prior,prior));
+   assert.doesNotMatch((await send(98,"/memory"))[2],/espresso|~2 /);
+   assert.equal((await send(99,"/forget"))[1],"sendMessage");
+   await mf.setOptions(current);
+   assert.doesNotMatch((await send(100,"/people"))[2],/espresso/);
+   console.log("Pinned R1 downgrade, forget and R2 recovery passed");
+ }
  console.log("account-mode staged rollout and rollback passed using local intercepted requests");
 }finally{resume.resolve();await mf.dispose()}

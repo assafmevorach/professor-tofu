@@ -141,7 +141,7 @@ export default {
       if (path==="/health" && req.method==="GET") {
         const ping=configured(e) && await stub().fetch("https://do/ping");
         const state=ping?.ok ? await ping.json().catch(()=>null) : null;
-        const ok=!!(state?.ok && state.remote===remote(e) && (!remote(e)||state.destination===e.TOFU_INFERENCE_ACCOUNT) && state.profile===PROFILE && state.build===BUILD && state.harness_hash===HARNESS_HASH);
+        const ok=!!(state?.ok && state.learning===(e.R2==='on') && state.dm===(e.OWNER_DM==='on') && state.remote===remote(e) && (!remote(e)||state.destination===e.TOFU_INFERENCE_ACCOUNT) && state.profile===PROFILE && state.build===BUILD && state.harness_hash===HARNESS_HASH);
         return Response.json({ok,brain:ok,search:PROFILE==="full" && e.SEARCH==="on",persona:"active-v4-soul-memory",
           release:e.R2==="on"?"r2":"r1",inference:remote(e)?"account":"binding",build:BUILD,profile:PROFILE,harness_hash:HARNESS_HASH},{status:ok?200:503});
       }
@@ -190,7 +190,7 @@ export function reservation(messages,tokens,vision) {
   return Math.ceil((bytes/2+128)*9091/1e6 + tokens*27273/1e6 + (vision?250:0));
 }
 
-// R2 uses the existing per-chat notes key so rollback /forget clears both formats.
+// Structured notes never enter the manual store. Include the reset epoch so even an old rollback cannot revive them.
 // Only canonical values are learned automatically. No generated text becomes a fact.
 const topics=[
  ["grinder","coffee grinder|grinder|מטחנת קפה|מטחנה"],
@@ -222,9 +222,9 @@ function observe(m) {
  }
 }
 function notebook(raw,m,now,change) {
- const manual=[],items=[];
+ const items=[];
  for(const line of raw.split("\n")){
-   if(!line.startsWith("~2 ")){if(line)manual.push(line);continue}
+   if(!line.startsWith("~2 "))continue;
    const [,who,kind,stamp,...rest]=line.split(" "),value=rest.join(" "),at=Number(stamp);
    if(now-at<(kind==="plan"?14:90)*DAY && at<=now)items.push({who,kind,value,at});
  }
@@ -237,13 +237,13 @@ function notebook(raw,m,now,change) {
    }
    if(!["done","remove"].includes(kind))items.unshift({who,kind,value,at:now});
  }
- const encode=()=>[...manual,...items.map(x=>["~2",x.who,x.kind,x.at,x.value].join(" "))].join("\n");
- while(items.length && (items.length>24||encode().length>2800))items.pop();
+ const encode=()=>items.map(x=>["~2",x.who,x.kind,x.at,x.value].join(" ")).join("\n");
+ while(items.length && (items.length>20||encode().length>2800))items.pop();
  const mine=items.filter(x=>x.who===who);
  const relevant=x=>topics.some(([topic,words])=>topic===x.value && new RegExp("(?<![\\p{L}\\p{N}])(?:ה|ב|ל)?(?:"+words+")(?![\\p{L}\\p{N}])","iu").test(m.text));
  const open=mine.find(x=>x.kind==="plan" && now-x.at>=6*HOUR && (relevant(x)||(x.value==="grinder"&&/coffee|קפה/i.test(m.text))));
- const visible=items.map(x=>(x.kind==="plan"?"THREAD":"PEOPLE")+" · "+(x.who===who?"you":"another member")+" · "+x.kind+" "+x.value);
- return {raw:encode(),manual:manual.join("\n"),visible,open,style:mine.filter(x=>!["likes","plan"].includes(x.kind)).map(x=>x.value),
+ const visible=mine.map(x=>(x.kind==="plan"?"THREAD":"PEOPLE")+" · you · "+x.kind+" "+x.value);
+ return {raw:encode(),visible,open,style:mine.filter(x=>!["likes","plan"].includes(x.kind)).map(x=>x.value),
    interests:mine.filter(x=>x.kind==="likes" && (relevant(x)||/remember|זוכר/i.test(m.text))).map(x=>x.value)};
 }
 function quietTurn(m,book){
@@ -300,14 +300,17 @@ export class BotState {
   }
   async alarm() {
     this.sweep(Date.now());
-    for(const {key,value} of [...this.sql("SELECT key,value FROM notes WHERE key LIKE 'r1-memory:%'")]){
-      if(!/(^|\n)~2 /.test(value))continue;
+    for(const {key,value} of [...this.sql("SELECT key,value FROM notes WHERE key LIKE 'r2-cues:%'")]){
+      const [,cid,version]=key.split(":");
+      if(version!==String(this.epoch(cid))){this.sql("DELETE FROM notes WHERE key=?",key);continue;}
       const fresh=notebook(value,{text:""},Date.now()).raw;
-      if(fresh!==value)this.sql("UPDATE notes SET value=? WHERE key=?",fresh,key);
+      if(!fresh)this.sql("DELETE FROM notes WHERE key=?",key);
+      else if(fresh!==value)this.sql("UPDATE notes SET value=? WHERE key=?",fresh,key);
     }
     await this.db.setAlarm(Date.now()+HOUR);
   }
   clearChat(cid,mid,ts) {
+    this.sql("DELETE FROM notes WHERE key LIKE ?","r2-cues:"+cid+":%");
     this.sql("INSERT INTO r1_fence VALUES(?,?,?) ON CONFLICT(cid) DO UPDATE SET mid=max(mid,excluded.mid), ts=max(ts,excluded.ts)",cid,mid,ts);
     this.sql("INSERT INTO r1_epoch VALUES(?,1) ON CONFLICT(cid) DO UPDATE SET n=n+1",cid);
     this.sql("DELETE FROM msgs WHERE chat_id=?",cid);
@@ -387,7 +390,7 @@ export class BotState {
     if (path==="/ping") {
       this.sql("SELECT count(*) AS n FROM r1_epoch").one();
       if (await this.db.getAlarm()===null) await this.db.setAlarm(Date.now()+HOUR);
-      return Response.json({ok:!!configured(this.env),profile:PROFILE,remote:remote(this.env),destination:this.env.TOFU_INFERENCE_ACCOUNT,build:BUILD,harness_hash:HARNESS_HASH});
+      return Response.json({ok:!!configured(this.env),profile:PROFILE,learning:this.env.R2==='on',dm:this.env.OWNER_DM==='on',remote:remote(this.env),destination:this.env.TOFU_INFERENCE_ACCOUNT,build:BUILD,harness_hash:HARNESS_HASH});
     }
     if (path==="/activity") {
       const cid=ids(this.env.ALLOW_GROUP)[0];
@@ -467,13 +470,26 @@ export class BotState {
     if(m.photo && ["remember","search","weather"].includes(command))
       return this.finish(m,say("Send public text separately for that command.","לפקודה הזאת שלחו טקסט ציבורי בנפרד."));
     const get=k=>[...this.sql("SELECT value FROM notes WHERE key=?",k)][0]?.value||"";
-    const raw=limited?"":get("r1-memory:"+cid);
+    const notes=limited?"":get("r1-memory:"+cid);
     const r2=!limited && this.env.R2==="on";
-    const change=r2?observe(m):null;
+    const cueKey="r2-cues:"+cid+":"+epoch+":"+m.speaker;
+    const optKey="r2-off:"+cid+":"+m.speaker;
+    const raw=r2?get(cueKey):"";
+    if(r2 && command==="learning"){
+      return this.db.transactionSync(()=>{
+        if(m.text==="off"){
+          this.sql("INSERT OR REPLACE INTO notes VALUES(?,?,?)",optKey,"1",now);
+          const clean=raw.split("\n").filter(line=>!line.startsWith("~2 "+m.speaker+" ")).join("\n");
+          this.sql("INSERT OR REPLACE INTO notes VALUES(?,?,?)",cueKey,clean,now);
+        }else if(m.text==="on")this.sql("DELETE FROM notes WHERE key=?",optKey);
+        return this.commit(m,get(optKey)?say("Automatic learning off for you here. Recent chat context still applies. /learning on","הלמידה האוטומטית שלך כאן כבויה. ההקשר האחרון עדיין בשימוש. /learning on"):
+          say("Automatic learning on for you here. /learning off clears your automatic notes.","הלמידה האוטומטית שלך כאן פעילה. /learning off מוחק את ההערות האוטומטיות שלך."));
+      });
+    }
+    const change=r2 && !get(optKey)?observe(m):null;
     const book=notebook(raw,m,now,change);
-    const notes=book.manual;
-    if(change && book.raw!==raw) {
-      this.sql("INSERT OR REPLACE INTO notes VALUES(?,?,?)","r1-memory:"+cid,book.raw,now);
+    if(change) {
+      this.sql("INSERT OR REPLACE INTO notes VALUES(?,?,?)",cueKey,book.raw,now);
       if(["tone","length","presence"].includes(change[0])) return this.finish(m,say("Got it. I’ll adjust.","הבנתי, אקח את זה בחשבון."));
     }
     if(r2 && quietTurn(m,book))return this.finish(m,null);
@@ -486,9 +502,9 @@ export class BotState {
     }
     if(command==="legacy") return this.finish(m,get(key)||"No legacy notes.");
     if(command==="remember") {
-      if(!m.text || m.text.length>200 || book.raw.length+m.text.length+m.speaker.length+3>2800)
+      if(!m.text || m.text.length>200 || notes.length+m.text.length+m.speaker.length+3>2800)
         return this.finish(m,say("Please shorten the note or clear older notes.","קצרו את ההערה או מחקו הערות קודמות."));
-      const value=book.raw+"\n"+m.speaker+": "+m.text.replace(/\s+/g," ");
+      const value=notes+"\n"+m.speaker+": "+m.text.replace(/\s+/g," ");
       return this.db.transactionSync(()=>{
         this.sql("INSERT OR REPLACE INTO notes VALUES(?,?,?)","r1-memory:"+cid,value,now);
         return this.commit(m,say("Saved in this chat.","שמרתי בצ׳אט הזה."));
