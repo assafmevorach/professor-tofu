@@ -27,3 +27,5 @@ Allowlisted chats only. No cross-chat memory. No private data beyond what was sa
 ## Run your own
 
 Create a bot with BotFather, set privacy mode off if she should read the group, create allowlist.json from allowlist.example.json, add GEMINI_API_KEY as a Worker secret, set CF_ACCOUNT_ID and CF_ZONE_ID, run worker/deploy.py, set the Telegram webhook to your Worker domain with the generated webhook secret.
+
+Requirements and current state: REQUIREMENTS.md. This repo is meant to build this type of bot.
