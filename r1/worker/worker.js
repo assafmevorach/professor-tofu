@@ -34,7 +34,7 @@ function reserveSetting(e) {
 // Optional mode for a single closed Telegram group. Never enables DMs.
 function closed(e) {return e.ACCESS_MODE==="closed-group";}
 // Cross-account mode has a single inference destination. No provider hopping.
-const EXPERIMENT="experiment:gemma4:v1"; // retained across UTC resets, switches and alarms
+const EXPERIMENT="trial:gemma4:v1"; // retained across UTC resets, switches and alarms
 const TRIAL_LIMIT=640000, CALL_HOLD=2500;
 const remote=e=>e.INFERENCE_MODE==="account";
 function validInference(e) {
@@ -48,7 +48,7 @@ async function runRemote(e,input,ms) {
   if(!remote(e) || !validInference(e)) throw Error("configuration");
   const endpoint="https://api.cloudflare.com/client/v4/accounts/"+e.TOFU_INFERENCE_ACCOUNT+"/ai/run/"+MODEL;
   const {max_tokens,...params}=input;
-  const r=await fetch(endpoint,{method:"POST",redirect:"error",signal:AbortSignal.timeout(ms),
+  const r=await fetch(endpoint,{method:"POST",redirect:"manual",signal:AbortSignal.timeout(ms),
     headers:{"Content-Type":"application/json",Authorization:"Bearer "+e.TOFU_INFERENCE_TOKEN},
     body:JSON.stringify({...params,max_completion_tokens:max_tokens})});
   if(!r.ok) throw Error("inference");
@@ -136,7 +136,7 @@ export default {
       if (path==="/health" && req.method==="GET") {
         const ping=configured(e) && await stub().fetch("https://do/ping");
         const state=ping?.ok ? await ping.json().catch(()=>null) : null;
-        const ok=!!(state?.ok && state.remote===remote(e) && state.profile===PROFILE && state.build===BUILD && state.harness_hash===HARNESS_HASH);
+        const ok=!!(state?.ok && state.remote===remote(e) && (!remote(e)||state.destination===e.TOFU_INFERENCE_ACCOUNT) && state.profile===PROFILE && state.build===BUILD && state.harness_hash===HARNESS_HASH);
         return Response.json({ok,brain:ok,search:PROFILE==="full" && e.SEARCH==="on",persona:"active-v4-soul-memory",
           release:"r1",inference:remote(e)?"account":"binding",build:BUILD,profile:PROFILE,harness_hash:HARNESS_HASH},{status:ok?200:503});
       }
@@ -165,7 +165,8 @@ export default {
       if (!msg) return ack();
       msg.limited=PROFILE==="limited";
       const state=stub();
-      const response=await state.fetch("https://do/turn",{method:"POST",body:JSON.stringify(msg)});
+      if(remote(e)) msg.destination=e.TOFU_INFERENCE_ACCOUNT;
+      const response=await state.fetch(remote(e)?"https://do/account-turn":"https://do/turn",{method:"POST",body:JSON.stringify(msg)});
       // The pinned old object returns 404 before any mutation for this route.
       // Never repeat an ambiguous delivery, 5xx or timeout.
       if (response.status===404 && msg.limited) return await transitionText(state,e,msg);
@@ -201,6 +202,14 @@ export class BotState {
       "CREATE INDEX IF NOT EXISTS msg_room ON msgs(chat_id,ts);"+
       "CREATE TABLE IF NOT EXISTS r1_fence(cid TEXT PRIMARY KEY,mid INTEGER,ts INTEGER);"+
       "CREATE TABLE IF NOT EXISTS r1_epoch(cid TEXT PRIMARY KEY,n INTEGER);");
+    // Older rollout builds stored the hold under a key swept by legacy search.
+    this.db.transactionSync(()=>{
+      const prior=this.used("experiment:gemma4:v1");
+      if(prior>0){
+        this.bump(EXPERIMENT,prior);
+        this.sql("DELETE FROM counters WHERE key=?","experiment:gemma4:v1");
+      }
+    });
     this.queues=new Map();
     this.pending=new Map();
 
@@ -297,7 +306,7 @@ export class BotState {
     if (path==="/ping") {
       this.sql("SELECT count(*) AS n FROM r1_epoch").one();
       if (await this.db.getAlarm()===null) await this.db.setAlarm(Date.now()+HOUR);
-      return Response.json({ok:!!configured(this.env),profile:PROFILE,remote:remote(this.env),build:BUILD,harness_hash:HARNESS_HASH});
+      return Response.json({ok:!!configured(this.env),profile:PROFILE,remote:remote(this.env),destination:this.env.TOFU_INFERENCE_ACCOUNT,build:BUILD,harness_hash:HARNESS_HASH});
     }
     if (path==="/activity") {
       const cid=ids(this.env.ALLOW_GROUP)[0];
@@ -307,8 +316,9 @@ export class BotState {
       const activity=[...this.sql("SELECT ts FROM notes WHERE key=?","activity:"+cid)][0]?.ts;
       return Response.json({last_ts:Math.max(activity||0,row.ts||0)||null});
     }
-    if(path!=="/turn") return fail(404);
+    if(path!==(remote(this.env)?"/account-turn":"/turn")) return fail(503);
     const m=await req.json(), {cid,id}=m;
+    if(remote(this.env) && (!validInference(this.env) || m.destination!==this.env.TOFU_INFERENCE_ACCOUNT)) return fail(503);
     if(closed(this.env) && (m.priv || cid!==ids(this.env.ALLOW_GROUP)[0] || !/^Peer-[a-f0-9]{16}$/.test(m.speaker))) return fail(403);
     if (this.pending.has(id)) {
       const success=await this.pending.get(id);
@@ -464,7 +474,7 @@ export class BotState {
 
 async function photoData(e,fid) {
   if(!/^[\w-]+$/.test(fid)) throw new Error("invalid file");
-  const opts={redirect:"error",signal:AbortSignal.timeout(4000)};
+  const opts={redirect:"manual",signal:AbortSignal.timeout(4000)};
   const root="https://api.telegram.org/";
   const info=await fetch(root+"bot"+e.BOT_TOKEN+"/getFile?file_id="+fid,opts);
   if(!info.ok) throw new Error("metadata");
@@ -506,7 +516,7 @@ async function weatherSearch(query) {
   }
   if (!place) throw new Error("weather place unknown");
   const r = await fetch("https://wttr.in/" + encodeURIComponent(place) + "?format=j1",
-    { redirect:"error",signal:AbortSignal.timeout(3000),headers: { "User-Agent": "curl/8.0" } });
+    { redirect:"manual",signal:AbortSignal.timeout(3000),headers: { "User-Agent": "curl/8.0" } });
   if (!r.ok) throw new Error("wttr http " + r.status);
   const j = await r.json();
   const c = j.current_condition?.[0];
@@ -528,14 +538,14 @@ async function webSearch(query) {
   const hebrew = /[\u0590-\u05FF]/.test(query);
   const attempts = [
     () => fetch("https://lite.duckduckgo.com/lite/", {
-      method: "POST", redirect:"error", signal:AbortSignal.timeout(3000),
+      method: "POST", redirect:"manual", signal:AbortSignal.timeout(3000),
       headers: { "Content-Type": "application/x-www-form-urlencoded",
                  "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36" },
       body: "q=" + encodeURIComponent(query.slice(0, 200)) +
             "&kl=" + (hebrew ? "il-he" : "us-en") }),
     () => fetch("https://html.duckduckgo.com/html/?q=" +
                 encodeURIComponent(query.slice(0, 200)),
-      { redirect:"error",signal:AbortSignal.timeout(3000),headers: { "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36" } }),
+      { redirect:"manual",signal:AbortSignal.timeout(3000),headers: { "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36" } }),
   ];
   let lastErr = new Error("search empty");
   for (const attempt of attempts) {

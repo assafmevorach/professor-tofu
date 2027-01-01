@@ -45,7 +45,7 @@ function version(front,back){
 const mf=new Miniflare(version(old,old));
 async function send(id,text="tofu hello"){
  const r=await mf.dispatchFetch("https://local.invalid/webhook",{method:"POST",headers:{"X-Telegram-Bot-Api-Secret-Token":token},
- body:JSON.stringify({update_id:id,message:{message_id:id,date:Math.floor(Date.now()/1000)+id,chat:{id:-22,type:"group"},from:{id:id===21||id>=90?11:id>=25?13:12},text}})});
+ body:JSON.stringify({update_id:id,message:{message_id:id,date:Math.floor(Date.now()/1000)+id,chat:{id:-22,type:"group"},from:{id:id>=93?14:id===21||id>=90?11:id>=25?13:12},text}})});
  const j=await r.json().catch(()=>({}));
  return [r.status,j.method||"none",j.text||""];
 }
@@ -144,4 +144,25 @@ try{
  assert.deepEqual(await send(36),skip);
  assert.equal(blocked,0);assert.equal(forbidden,0);
  console.log("concurrent duplicate, shared budget and zero remote calls passed");
+ const before=attempts;
+ let requests=0;
+ for(const [profile,code,id] of [["limited",limited,93],["full",full,94],["limited",limited,95]]){
+   const options=version(code,code);
+   Object.assign(options.bindings,{INFERENCE_MODE:"account",HOST_FREE:"confirmed",TRIAL_BUDGET:"one-time",
+     TOFU_INFERENCE_ACCOUNT:"b".repeat(32),TOFU_INFERENCE_TOKEN:"x".repeat(40)});
+   delete options.bindings.FREE_ONLY;
+   options.outboundService=async req=>{
+     assert.equal(req.url,"https://api.cloudflare.com/client/v4/accounts/"+"b".repeat(32)+"/ai/run/@cf/google/gemma-4-26b-a4b-it");
+     assert.equal(req.headers.get("authorization"),"Bearer "+"x".repeat(40));
+     requests++;
+     return Response.json({success:true,result:{response:"remote fixture",usage:{prompt_tokens:451,completion_tokens:2}}});
+   };
+   await mf.setOptions(options);
+   const h=await (await mf.dispatchFetch("https://local.invalid/health")).json();
+   assert.equal(h.ok,true);assert.equal(h.inference,"account");assert.equal(h.profile,profile);
+   assert.equal((await send(id))[2],"remote fixture");
+   assert.deepEqual(await send(id),skip);
+ }
+ assert.equal(attempts,before);assert.equal(requests,3);
+ console.log("account-mode staged rollout and rollback passed using local intercepted requests");
 }finally{resume.resolve();await mf.dispose()}

@@ -7,7 +7,7 @@ export function dualProtocol(baseline,candidate) {
 export class BotState extends CurrentState {
   async fetch(req) {
     const path=new URL(req.url).pathname;
-    if(["/turn","/activity","/ping"].includes(path)) return super.fetch(req);
+    if(["/account-turn","/turn","/activity","/ping"].includes(path)) return super.fetch(req);
     if(req.method!=="POST") return fail(405);
     const b=await req.json();
     const now=Date.now();

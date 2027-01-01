@@ -414,11 +414,11 @@ test("one authenticated account endpoint and no provider switching",async t=>{
   assert.equal(requests.length,1);
   const {url,opts}=requests[0];
   assert.equal(url,"https://api.cloudflare.com/client/v4/accounts/"+env.TOFU_INFERENCE_ACCOUNT+"/ai/run/@cf/google/gemma-4-26b-a4b-it");
-  assert.equal(opts.redirect,"error");
+  assert.equal(opts.redirect,"manual");
   assert.equal(opts.headers.Authorization,"Bearer "+env.TOFU_INFERENCE_TOKEN);
   assert.equal(JSON.parse(opts.body).max_completion_tokens,500);
   assert.ok(!opts.body.includes(env.TOFU_INFERENCE_TOKEN));
-  assert.ok(state.used("experiment:gemma4:v1")>0 && state.used("experiment:gemma4:v1")<2500);
+  assert.ok(state.used("trial:gemma4:v1")>0 && state.used("trial:gemma4:v1")<2500);
 });
 test("an invalid binding never silently selects a local provider",async()=>{
   for(const [key,value] of [["TOFU_INFERENCE_TOKEN",""],["TOFU_INFERENCE_ACCOUNT","../other"],["TRIAL_BUDGET",""],["INFERENCE_MODE","bad"]]){
@@ -433,7 +433,7 @@ test("quota error and absent usage retain full holds across days and restarts",a
     Response.json({success:true,result:{response:"test answer"}}));
   assert.match((await json(send("tofu"))).text,/unavailable/);
   assert.equal((await json(send("tofu"))).text,"test answer");
-  const key="experiment:gemma4:v1";
+  const key="trial:gemma4:v1";
   assert.equal(state.used(key),5000);
   state.bump(key,635000);state.sweep(Date.now()+10*86400000);
   const again=new BotState({storage:db},env);
@@ -443,7 +443,7 @@ test("quota error and absent usage retain full holds across days and restarts",a
 });
 test("concurrent chats cannot reserve the last trial allowance twice",async t=>{
   const {send,state}=accountSetup();
-  state.bump("experiment:gemma4:v1",637500);
+  state.bump("trial:gemma4:v1",637500);
   const ready=Promise.withResolvers(),resume=Promise.withResolvers();
   let n=0;
   t.mock.method(globalThis,"fetch",async()=>{n++;ready.resolve();await resume.promise;
@@ -451,4 +451,23 @@ test("concurrent chats cannot reserve the last trial allowance twice",async t=>{
   const a=send("tofu");await ready.promise;
   try{assert.match((await json(send("tofu",dm))).text,/unavailable/)}finally{resume.resolve()}
   await a;assert.equal(n,1);
+});
+test("legacy search cleanup and restart preserve a migrated cumulative hold",()=>{
+ const {db,state,env,sql}=accountSetup();
+ state.bump("experiment:gemma4:v1",1234);
+ state.bump("trial:gemma4:v1",80);
+ new BotState({storage:db},env);
+ sql.prepare("DELETE FROM counters WHERE key < ?").run("grounding:2027-01-01");
+ const next=new BotState({storage:db},env);
+ assert.equal(next.used("trial:gemma4:v1"),1314);
+});
+test("inference route or account mismatch cannot dispatch",async()=>{
+ const {env,send,db,calls}=accountSetup();
+ for(const other of [{INFERENCE_MODE:undefined,FREE_ONLY:"confirmed"},{TOFU_INFERENCE_ACCOUNT:"a".repeat(32)}]){
+  const state=new BotState({storage:db},{...env,...other});
+  env.BOT.get=()=>({fetch:(url,opts)=>state.fetch(new Request(url,opts))});
+  assert.equal((await send("tofu")).status,503);
+  assert.equal((await worker.fetch(new Request("https://local.invalid/health"),env)).status,503);
+ }
+ assert.equal(calls.length,0);
 });
