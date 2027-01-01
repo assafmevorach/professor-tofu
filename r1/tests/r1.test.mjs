@@ -618,3 +618,21 @@ test("two other members cannot evict a quiet speaker's preference",async()=>{
  assert.match((await json(send("/people"))).text,/quiet/);
  const n=calls.length;await send("How do we know what consciousness is?");assert.equal(calls.length,n);
 });
+
+test("all three group speakers get the same personality without an owner signal",async()=>{
+ const prompts=[];
+ for(const id of [11,12,13]){
+   const {send,calls}=r2setup();
+   await send("Tofu, what should we cook?",{from:{id}});
+   const [system,user]=calls[0].messages;
+   assert.match(system.content,/Vegan by conviction/);
+   assert.match(system.content,/bookish/);
+   assert.match(system.content,/Ownership grants no social priority/);
+   assert.match(system.content,/respond to that feeling before advice/);
+   const payload=JSON.parse(user.content);
+   assert.match(payload.current.speaker,/^Peer-[a-f0-9]{16}$/);
+   payload.current.speaker="same";
+   prompts.push(JSON.stringify([system,payload]));
+ }
+ assert.equal(new Set(prompts).size,1);
+});
