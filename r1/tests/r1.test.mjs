@@ -634,3 +634,40 @@ test("all three group speakers get the same personality without an owner signal"
  }
  assert.equal(new Set(prompts).size,1);
 });
+
+test("Hebrew guidance covers pointed names and mixed technical questions without changing the message",async()=>{
+ const {send,calls,current}=r2setup();
+ for(const q of ["טוֹפוּ, מה קורה?","Tofu, איך עובד ה-API של GitHub?","Tofu, answer in Hebrew please"]){
+   await send(q);
+   assert.equal(current().current.message,q);
+   assert.match(calls.at(-1).messages[0].content,/בלשון נקבה/);
+ }
+});
+test("English requests and questions about Hebrew words keep their intended language",async()=>{
+ const {send,calls}=r2setup();
+ for(const q of ["טופו, תעני באנגלית בבקשה","Tofu, what does מחמצת mean?","טופו, how does coffee extraction work?"]){
+   await send(q);assert.match(calls.at(-1).messages[0].content,/Prefer English/);
+ }
+});
+test("localized cues and command language are scoped to the speaker and chat",async()=>{
+ const {send}=r2setup();
+ await send("אני אוהבת קפה");await send("אני רוצה לקנות מטחנה");
+ assert.match((await json(send("/people"))).text,/תחום עניין — קפה/);
+ assert.match((await json(send("/threads"))).text,/מטחנת קפה/);
+ assert.match((await json(send("/people",{from:{id:13}}))).text,/No matching notes/);
+ assert.match((await json(send("/people",dm))).text,/No matching notes/);
+ assert.match((await json(send("טוֹפוּ, תִּשְׁכְּחִי"))).text,/מחקתי/);
+});
+
+test("Hebrew humor follows the mood, respects corrections and leaves laughter alone",async()=>{
+ const {send,calls}=r2setup();
+ await send("חחחח 😂");assert.equal(calls.length,0);
+ await send("טופו, קניתי עוד ספר על דחיינות");
+ assert.match(calls.at(-1).messages[0].content,/בלי סלנג מאולץ/);
+ await send("טופו, היה לי יום נוראי");
+ assert.match(calls.at(-1).messages[0].content,/בלי בדיחות/);
+ await send("טופו, בלי בדיחות");
+ await send("טופו, מה דעתך על קפה קר?");
+ const prompt=calls.at(-1).messages[0].content;
+ assert.match(prompt,/בלי בדיחות/);assert.doesNotMatch(prompt,/אם יש פרט מצחיק/);
+});
