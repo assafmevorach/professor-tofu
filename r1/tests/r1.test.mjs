@@ -269,3 +269,59 @@ test("bounded direct requests and explicit commands",async()=>{
   assert.match((await json(other.send("/repo SOUL"))).text,/group soul/);
   assert.equal(other.calls.length,0);
 });
+test("no image generation, public image route or photo commands with side effects",async t=>{
+  const {send,calls,env,rows}=setup();
+  env.VISION="on";env.BOT_TOKEN="dummy";env.SEARCH="on";
+  const stub=t.mock.method(globalThis,"fetch",async()=>new Response(null,{status:403}));
+  for (const cmd of ["image","img","draw","paint","remember","weather","search"])
+    await send("/"+cmd+" apple",{photo:[{file_id:"a"}],from:{id:cmd.length%2?12:13}});
+  assert.equal(stub.mock.callCount(),0);
+  assert.equal(calls.length,0);
+  assert.equal(rows("SELECT * FROM notes WHERE key LIKE '%memory:%'").length,0);
+  assert.equal((await worker.fetch(new Request("https://example.invalid/img/demo"),env)).status,404);
+});
+test("a reply to a participant photo uses only current question and the selected photo",async t=>{
+  const {send,calls,env,rows}=setup();
+  env.VISION="on";env.BOT_TOKEN="dummy";
+  await send("tofu old-canary");
+  await send("/remember note-canary");
+  const urls=[];
+  t.mock.method(globalThis,"fetch",async url=>{
+    urls.push(url);
+    return url.endsWith("file_id=small")?Response.json({result:{file_path:"photos/a.jpg"}}):
+      new Response(new Uint8Array([255,216,255,217]));
+  });
+  const reply_to_message={message_id:101,from:{id:13},chat:{type:"group",id:-22},
+    caption:"quote-canary",photo:[{file_id:"small"},{file_id:"large",file_size:2000000}]};
+  await send("/analyze price on the label?",{reply_to_message});
+  assert.equal(urls.length,2);
+  const input=JSON.stringify(calls.at(-1).messages);
+  assert.match(input,/price on the label/);
+  assert.match(input,/data:image/);
+  assert.doesNotMatch(input,/old-canary|note-canary|quote-canary/);
+  assert.doesNotMatch(JSON.stringify(rows("SELECT * FROM msgs")),/label|data:image/);
+});
+test("blocked, forwarded and out-of-scope photos never download",async t=>{
+  const {send,calls,env}=setup();
+  env.VISION="on";env.BOT_TOKEN="dummy";
+  const stub=t.mock.method(globalThis,"fetch",async()=>new Response(null,{status:403}));
+  const base={message_id:10,from:{id:12},chat:{type:"group",id:-22},photo:[{file_id:"dummy"}]};
+  for(const extra of [{from:{id:99}},{chat:{type:"group",id:-99}},{has_protected_content:true},{forward_origin:{}}])
+    await send("/analyze",{reply_to_message:{...base,...extra}});
+  env.OTHER_NEURONS="10000";
+  await send("/analyze",{photo:base.photo});
+  assert.equal(stub.mock.callCount(),0);assert.equal(calls.length,0);
+});
+test("broken vision stays isolated from chat and never fabricates an answer",async t=>{
+  const {send,calls,env}=setup();
+  env.VISION="on";
+  const photo=[{file_id:"dummy"}];
+  assert.match((await json(send("/analyze",{photo}))).text,/can’t see/);
+  assert.equal((await json(send("tofu hi"))).text,"hello");
+  env.BOT_TOKEN="dummy";
+  t.mock.method(globalThis,"fetch",async()=>new Response(null,{status:404}));
+  assert.match((await json(send("/analyze",{photo}))).text,/couldn’t analyze/);
+  env.GROUP_VISION="on";
+  assert.equal((await json(send("",{photo}))).method,undefined);
+  assert.equal(calls.length,1);
+});
