@@ -671,3 +671,51 @@ test("Hebrew humor follows the mood, respects corrections and leaves laughter al
  const prompt=calls.at(-1).messages[0].content;
  assert.match(prompt,/בלי בדיחות/);assert.doesNotMatch(prompt,/אם יש פרט מצחיק/);
 });
+
+test("timeout holds never inflate daily usage and never leak content",async t=>{
+ const {state,send}=accountSetup(),logs=[];
+ t.mock.method(console,"warn",s=>logs.push(s));
+ let n=0;
+ t.mock.method(globalThis,"fetch",async()=>{
+   if(++n<=4)throw new DOMException("PRIVATE_FIXTURE","TimeoutError");
+   return Response.json({success:true,result:{response:"ready",usage:{prompt_tokens:31,completion_tokens:2}}});
+ });
+ for(let i=0;i<4;i++)assert.match((await json(send("tofu PRIVATE_FIXTURE"))).text,/too long/);
+ assert.deepEqual(logs,Array(4).fill("tofu:timeout"));
+ assert.equal(state.used("trial:gemma4:v1"),10000);
+ assert.ok(state.used("r1:"+new Date().toISOString().slice(0,10))<1000);
+ assert.equal((await json(send("tofu hi"))).text,"ready");
+});
+test("incident reserve is direct-only, bounded, shared, expiring and subject to the trial cap",async t=>{
+ const {env,state,send}=accountSetup();
+ const now=Date.now(), day=new Date(now).toISOString().slice(0,10), key="r1:"+day;
+ state.bump(key,8500);
+ assert.equal(state.reserve(now,60,true),null);
+ env.RECOVERY_UTC=day;
+ assert.equal(state.reserve(now,60,false),null);
+ let n=0;t.mock.method(globalThis,"fetch",async()=>{n++;return Response.json({success:true,result:{response:"ready",usage:{neurons:100}}})});
+ assert.equal((await json(send("tofu"))).text,"ready");
+ assert.equal(state.used(key),8500);assert.equal(state.used(key+":recovery"),100);
+ state.bump("trial:gemma4:v1",639900);
+ assert.match((await json(send("tofu",dm))).text,/experiment budget/);assert.equal(n,1);
+ const left=1200-state.used(key+":recovery");
+ assert.equal(state.reserve(now,left,true),key+":recovery");
+ assert.equal(state.reserve(now,1,true),null);
+ const tomorrow=now+86400000;
+ state.bump("r1:"+new Date(tomorrow).toISOString().slice(0,10),8000);
+ assert.equal(state.reserve(tomorrow,1,true),null);
+});
+test("normal, creative and analytical requests use appropriate deadlines and thinking",async t=>{
+ const {state,send}=accountSetup(),requests=[];
+ t.mock.method(state,"infer",async(input,ms)=>{requests.push([ms,input.chat_template_kwargs.enable_thinking]);return {response:"ok"}});
+ await send("tofu hi");await send("טופו, משימת כתיבה "+ "טקסט ".repeat(140));
+ await send("tofu write a story");await send("tofu explain deeply");
+ assert.deepEqual(requests,[[20000,false],[45000,false],[45000,false],[45000,true]]);
+});
+test("missing usage keeps lifetime holds and a full daily ledger reports the reset",async t=>{
+ const {state,send}=accountSetup(),key="r1:"+new Date().toISOString().slice(0,10);
+ t.mock.method(globalThis,"fetch",async()=>Response.json({success:true,result:{response:"ready"}}));
+ await send("tofu");assert.equal(state.used("trial:gemma4:v1"),2500);
+ assert.ok(state.used(key)>0&&state.used(key)<2500);
+ state.bump(key,8000);assert.match((await json(send("tofu"))).text,/00:00 UTC/);
+});

@@ -52,7 +52,7 @@ async function runRemote(e,input,ms) {
   const r=await fetch(endpoint,{method:"POST",redirect:"manual",signal:AbortSignal.timeout(ms),
     headers:{"Content-Type":"application/json",Authorization:"Bearer "+e.TOFU_INFERENCE_TOKEN},
     body:JSON.stringify({...params,max_completion_tokens:max_tokens})});
-  if(!r.ok) throw Error("inference");
+  if(!r.ok) throw Error(r.status===429?"provider_limit":r.status===401||r.status===403?"provider_auth":"provider_http");
   const body=JSON.parse(new TextDecoder().decode(await bounded(r,262144)));
   if(body.success!==true || !body.result) throw Error("inference");
   return body.result;
@@ -204,8 +204,14 @@ export default {
 };
 export function mode(text,direct) {
   if (!direct) return "assess";
+  if(/(?:משימת כתיבה|(?:כתבי|תכתבי|נסחי|תנסחי|שתפי|ספרי)\s+(?:לי\s+|לנו\s+|לחברים\s+)?(?:טיוטה|פוסט|הודעה|סיפור|את סיפור|מה עבר)|\b(?:draft|write|compose)\b.{0,45}\b(?:post|story|message|letter|poem)\b)/iu.test(text))return "writing";
   if (text.length>600 || /philosoph|quantum|explain deeply|why does|proof|ethics|conscious|how does .* work|פילוסופ|תודעה|לעומק|הוכח|מוסר|קוונט|משמעות/i.test(text)) return "deep";
   return "normal";
+}
+function turnError(err){
+  if(err?.name==="TimeoutError" || err?.name==="AbortError" || err?.message==="deadline")return "timeout";
+  const codes=["timeout","provider_limit","provider_auth","provider_http","trial_limit","quota","inference"];
+  return codes.includes(err?.message)?err.message:"upstream";
 }
 export function reservation(messages,tokens,vision) {
   const bytes=size(JSON.stringify(messages));
@@ -366,29 +372,40 @@ export class BotState {
         !Number.isSafeInteger(n) || n<=0) return null;
     return this.db.transactionSync(()=>{
       const total=this.used(key)+this.used("gemma-neurons:"+day(now));
-      if (total+n>Math.min(8000,10000-spare) || (!direct && this.used(key+":social")+n>1500)) return null;
+      if (!direct && this.used(key+":social")+n>1500)return null;
+      if(total+n>Math.min(8000,10000-spare)){
+        // One incident day only. Preserve all prior debits, including trial holds.
+        const recovery=key+":recovery";
+        if(!direct || !remote(this.env) || this.env.RECOVERY_UTC!==day(now) ||
+           this.used(recovery)+n>1200)return null;
+        this.bump(recovery,n);
+        return recovery;
+      }
       this.bump(key,n);
       if (!direct) this.bump(key+":social",n);
       return key;
     });
   }
+  validStamp(stamp,direct){
+    const today=day(Date.now()),key="r1:"+today;
+    return stamp===key || (direct && remote(this.env) && this.env.RECOVERY_UTC===today && stamp===key+":recovery");
+  }
   async infer(input,ms,stamp,estimate,direct) {
     if(!remote(this.env)) return waitLimit(this.env.AI.run(MODEL,input),ms);
     // Reserve a whole context before any externally billable call. An unconfirmed
     // outcome keeps the hold. Never use a user-controlled URL, model or limit.
-    if(stamp!=="r1:"+day(Date.now()) || !Number.isInteger(input.max_tokens) ||
+    if(!this.validStamp(stamp,direct) || !Number.isInteger(input.max_tokens) ||
        input.max_tokens<1 || input.max_tokens>900) throw Error("quota");
     this.db.transactionSync(()=>{
-      if(this.used(EXPERIMENT)+CALL_HOLD>TRIAL_LIMIT) throw Error("quota");
+      if(this.used(EXPERIMENT)+CALL_HOLD>TRIAL_LIMIT) throw Error("trial_limit");
       this.bump(EXPERIMENT,CALL_HOLD);
     });
     let result;
     try { result=await waitLimit(runRemote(this.env,input,ms),ms); }
-    catch {
-      const extra=Math.max(0,CALL_HOLD-estimate);
-      this.bump(stamp,extra);
-      if(!direct) this.bump(stamp+":social",extra);
-      throw Error("inference unavailable");
+    catch(err) {
+      // Keep the full unknown cost on the lifetime ledger. The daily ledger
+      // already includes the bounded input/output estimate for this attempt.
+      throw Error(turnError(err));
     }
     const u=result.usage||{};
     let charged=0;
@@ -398,7 +415,10 @@ export class BotState {
     }
     if(Number.isFinite(u.neurons) && u.neurons>0)
       charged=Math.max(charged,estimate,Math.ceil(u.neurons));
-    if(!charged) charged=CALL_HOLD;
+    if(!charged){
+      console.warn("tofu:usage_missing");
+      return result; // keep full trial hold and original daily estimate
+    }
     this.db.transactionSync(()=>{
       this.bump(EXPERIMENT,charged-CALL_HOLD);
       if(charged>estimate){
@@ -551,7 +571,7 @@ export class BotState {
     if(m.photo && !m.fid) return this.finish(m,say("I can’t see this photo here.","אני לא רואה את התמונה כאן."));
     const social=[["s:"+cid,1,180000],["h:"+cid,3,HOUR],["d:"+cid,10,DAY]];
     if(!direct && !this.permitted(social,now,false)) return this.finish(m,null,!m.photo);
-    const plan=limited?"normal":mode(m.text,direct), tokens=limited?250:plan==="deep"?900:direct?500:100;
+    const plan=limited?"normal":mode(m.text,direct), tokens=limited?250:plan==="deep"?900:plan==="writing"?700:direct?500:100;
     const history=limited||m.photo?[]:[...this.sql("SELECT role,name,text FROM msgs WHERE chat_id=? AND ts>? AND (name IN ('Friend1','Friend2','Friend3','DM') OR name GLOB 'Peer-????????????????' OR role='model') ORDER BY ts DESC,rowid DESC LIMIT 12",cid,now-MAX_AGE)].reverse();
     const task={speaker:m.speaker,replyTo:m.replyingTo,message:m.text.slice(0,4096)};
     const follow=[["follow:"+cid,1,DAY]];
@@ -564,7 +584,15 @@ export class BotState {
     const language=he?hebrewGuide+(r2?hebrewTone(m,book):""):lang==="en" && m.he?" Prefer English unless a different language or translation is requested.":"";
     const messages=[{role:"system",content:system+visionPolicy+language},
       {role:"user",content:JSON.stringify(m.photo?{current:task}:{notes,history,cues,current:task})}];
-    const busy=()=>this.finish(m,say("I’m temporarily unavailable. Try again shortly.","כרגע אני לא מצליחה לענות. אפשר לנסות שוב עוד רגע?"));
+    const busy=(code="upstream")=>{
+      console.warn("tofu:"+code);
+      const msg=code==="daily_limit"?say("Daily limit reached. I can reply after 00:00 UTC.","הגעתי למכסה היומית. אוכל לענות שוב אחרי חצות לפי שעון UTC."):
+        code==="trial_limit"?say("I’m unavailable because the experiment budget is exhausted.","תקציב הניסוי נגמר, אז כרגע אני לא יכולה לענות."):
+        code==="timeout"?say("My reply took too long. Please try again.","לקח לי יותר מדי זמן לענות. אפשר לנסות שוב?"):
+        code==="provider_limit"?say("The model is temporarily unavailable due to a provider limit.","הגעתי למגבלה של שירות הבינה המלאכותית. אפשר לנסות מאוחר יותר."):
+        say("I’m temporarily unavailable. Try again shortly.","כרגע אני לא מצליחה לענות. אפשר לנסות שוב עוד רגע?");
+      return this.finish(m,msg);
+    };
     const search=command==="search" || command==="weather";
     if(search && (this.env.SEARCH!=="on" || !m.text || m.text.length>120 ||
       /https?:|@|\d{6,}/i.test(m.text))) return this.finish(m,say("I can’t check that live here.","לא הצלחתי לבדוק את זה כרגע."));
@@ -585,16 +613,16 @@ export class BotState {
       if(this.epoch(cid)!==epoch) return this.finish(m,null);
       const amount=reservation(messages,tokens,!!m.fid);
       const stamp=this.reserve(Date.now(),amount,direct);
-      if(!stamp) return busy();
+      if(!stamp) return busy("daily_limit");
       if (m.fid) {
         const image=await waitLimit(photoData(this.env,m.fid),4500);
         if(this.epoch(cid)!==epoch) return this.finish(m,null);
         messages.at(-1).content=[{type:"text",text:messages.at(-1).content},{type:"image_url",image_url:{url:image}}];
       }
-      if(stamp!=="r1:"+day(Date.now())) return busy();
+      if(!this.validStamp(stamp,direct)) return busy();
       const result=await this.infer({messages,max_tokens:tokens,
         temperature:plan==="deep"?0.6:0.8,chat_template_kwargs:{enable_thinking:plan==="deep"}},
-        plan==="deep"?18000:8000,stamp,amount,direct);
+        plan==="deep"||plan==="writing"?45000:20000,stamp,amount,direct);
       const actual=Number(result?.usage?.neurons);
       if(!remote(this.env)&&Number.isFinite(actual)&&actual>amount){
         const extra=Math.ceil(actual)-amount;
@@ -609,17 +637,20 @@ export class BotState {
       if(r2 && /Peer-[0-9a-f]{16}|\bFriend[123]\b|^~2 /im.test(answer))answer="";
       if(r2 && !direct && (answer.length>350 || history.some(x=>x.text.trim()===answer)))answer="";
       if(!direct && (!answer || /^SILENCE\b/i.test(answer))) answer=null;
-      if((direct && !answer) || secretLike.test(answer)) return busy();
+      if(direct && !answer)return busy("empty_or_filtered");
+      if(secretLike.test(answer))return busy("filtered");
       if(search) {
         const refs=[...new Set([...answer.matchAll(/\[(\d+)\]/g)].map(x=>Number(x[1])))];
         if(!refs.length || refs.some(n=>!sources[n-1])) throw new Error("invalid citations");
         answer+="\n"+refs.map(n=>"["+n+"] "+sources[n-1].uri).join("\n");
       }
 
-    } catch {
+    } catch(err) {
       if(this.epoch(cid)!==epoch) return this.finish(m,null);
+      const failure=turnError(err);
+      if(["timeout","provider_limit","trial_limit"].includes(failure))return busy(failure);
       if(m.photo) return this.finish(m,say("I couldn’t analyze that photo.","לא הצלחתי לנתח את התמונה הזאת."));
-      return search?this.finish(m,say("I couldn’t verify that live.","לא הצלחתי לוודא את זה כרגע.")):busy();
+      return search?this.finish(m,say("I couldn’t verify that live.","לא הצלחתי לוודא את זה כרגע.")):busy(failure);
     }
     return this.db.transactionSync(()=>{
       if(!direct && answer && !this.permitted(social,Date.now(),true)) return this.commit(m,null,true);
