@@ -394,3 +394,61 @@ test("closed group mode requires a single exact group, ignores DMs and gives sta
  mark(six+5000);assert.deepEqual(await json(activity(-22)),{last_ts:now-six});
  env.ALLOW_GROUP="-22,-33";assert.equal((await send("tofu")).status,503);
 });
+
+function accountSetup(){
+  const s=setup();
+  Object.assign(s.env,{INFERENCE_MODE:"account",HOST_FREE:"confirmed",TRIAL_BUDGET:"one-time",
+    TOFU_INFERENCE_ACCOUNT:"b".repeat(32),TOFU_INFERENCE_TOKEN:"x".repeat(40)});
+  delete s.env.FREE_ONLY;
+  return s;
+}
+test("one authenticated account endpoint and no provider switching",async t=>{
+  const {send,calls,state,env}=accountSetup();
+  const requests=[];
+  t.mock.method(globalThis,"fetch",async (url,opts)=>{
+    requests.push({url,opts});
+    return Response.json({success:true,result:{response:"test answer",usage:{prompt_tokens:1000,completion_tokens:20}}});
+  });
+  assert.equal((await json(send("tofu"))).text,"test answer");
+  assert.equal(calls.length,0);
+  assert.equal(requests.length,1);
+  const {url,opts}=requests[0];
+  assert.equal(url,"https://api.cloudflare.com/client/v4/accounts/"+env.TOFU_INFERENCE_ACCOUNT+"/ai/run/@cf/google/gemma-4-26b-a4b-it");
+  assert.equal(opts.redirect,"error");
+  assert.equal(opts.headers.Authorization,"Bearer "+env.TOFU_INFERENCE_TOKEN);
+  assert.equal(JSON.parse(opts.body).max_completion_tokens,500);
+  assert.ok(!opts.body.includes(env.TOFU_INFERENCE_TOKEN));
+  assert.ok(state.used("experiment:gemma4:v1")>0 && state.used("experiment:gemma4:v1")<2500);
+});
+test("an invalid binding never silently selects a local provider",async()=>{
+  for(const [key,value] of [["TOFU_INFERENCE_TOKEN",""],["TOFU_INFERENCE_ACCOUNT","../other"],["TRIAL_BUDGET",""],["INFERENCE_MODE","bad"]]){
+    const {env,send,calls}=accountSetup(); env[key]=value;
+    assert.equal((await send("tofu")).status,503);assert.equal(calls.length,0);
+  }
+});
+test("quota error and absent usage retain full holds across days and restarts",async t=>{
+  const {state,env,send,db,calls}=accountSetup();
+  let n=0;
+  t.mock.method(globalThis,"fetch",async()=>++n===1?new Response(null,{status:429}):
+    Response.json({success:true,result:{response:"test answer"}}));
+  assert.match((await json(send("tofu"))).text,/unavailable/);
+  assert.equal((await json(send("tofu"))).text,"test answer");
+  const key="experiment:gemma4:v1";
+  assert.equal(state.used(key),5000);
+  state.bump(key,635000);state.sweep(Date.now()+10*86400000);
+  const again=new BotState({storage:db},env);
+  env.BOT.get=()=>({fetch:(url,opts)=>again.fetch(new Request(url,opts))});
+  assert.match((await json(send("tofu"))).text,/unavailable/);
+  assert.equal(n,2);assert.equal(calls.length,0);
+});
+test("concurrent chats cannot reserve the last trial allowance twice",async t=>{
+  const {send,state}=accountSetup();
+  state.bump("experiment:gemma4:v1",637500);
+  const ready=Promise.withResolvers(),resume=Promise.withResolvers();
+  let n=0;
+  t.mock.method(globalThis,"fetch",async()=>{n++;ready.resolve();await resume.promise;
+    return Response.json({success:true,result:{response:"ok"}})});
+  const a=send("tofu");await ready.promise;
+  try{assert.match((await json(send("tofu",dm))).text,/unavailable/)}finally{resume.resolve()}
+  await a;assert.equal(n,1);
+});

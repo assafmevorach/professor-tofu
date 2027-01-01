@@ -33,13 +33,36 @@ function reserveSetting(e) {
 }
 // Optional mode for a single closed Telegram group. Never enables DMs.
 function closed(e) {return e.ACCESS_MODE==="closed-group";}
+// Cross-account mode has a single inference destination. No provider hopping.
+const EXPERIMENT="experiment:gemma4:v1"; // retained across UTC resets, switches and alarms
+const TRIAL_LIMIT=640000, CALL_HOLD=2500;
+const remote=e=>e.INFERENCE_MODE==="account";
+function validInference(e) {
+  if(!remote(e)) return !e.INFERENCE_MODE && !!e.AI && e.FREE_ONLY==="confirmed";
+  return e.HOST_FREE==="confirmed" && e.TRIAL_BUDGET==="one-time" &&
+    /^[a-f0-9]{32}$/.test(e.TOFU_INFERENCE_ACCOUNT||"") &&
+    typeof e.TOFU_INFERENCE_TOKEN==="string" &&
+    /^[A-Za-z0-9_-]{30,256}$/.test(e.TOFU_INFERENCE_TOKEN);
+}
+async function runRemote(e,input,ms) {
+  if(!remote(e) || !validInference(e)) throw Error("configuration");
+  const endpoint="https://api.cloudflare.com/client/v4/accounts/"+e.TOFU_INFERENCE_ACCOUNT+"/ai/run/"+MODEL;
+  const {max_tokens,...params}=input;
+  const r=await fetch(endpoint,{method:"POST",redirect:"error",signal:AbortSignal.timeout(ms),
+    headers:{"Content-Type":"application/json",Authorization:"Bearer "+e.TOFU_INFERENCE_TOKEN},
+    body:JSON.stringify({...params,max_completion_tokens:max_tokens})});
+  if(!r.ok) throw Error("inference");
+  const body=JSON.parse(new TextDecoder().decode(await bounded(r,262144)));
+  if(body.success!==true || !body.result) throw Error("inference");
+  return body.result;
+}
 function configured(e) {
   const members=ids(e.GROUP_MEMBERS), priv=ids(e.ALLOW_PRIVATE), group=ids(e.ALLOW_GROUP);
   if(e.ACCESS_MODE && !closed(e)) return false;
   return (closed(e) ? !members.length : (members.length===3 && new Set(members).size===3 && members.every(x=>/^[1-9]\d*$/.test(x))
     && priv.length===1 && members.includes(priv[0]))) && group.length===1 && /^-[1-9]\d*$/.test(group[0])
     && /^\w{5,32}$/.test(e.BOT_USERNAME||"") && matches(e.WEBHOOK_SECRET,e.WEBHOOK_SECRET)
-    && Number.isFinite(reserveSetting(e)) && e.BOT && e.AI && e.FREE_ONLY==="confirmed" && HARNESS_HASH.length===12 && BUILD.length===20;
+    && Number.isFinite(reserveSetting(e)) && e.BOT && validInference(e) && HARNESS_HASH.length===12 && BUILD.length===20;
 }
 async function bounded(req,max) {
   if (Number(req.headers.get("content-length"))>max) throw new RangeError();
@@ -113,9 +136,9 @@ export default {
       if (path==="/health" && req.method==="GET") {
         const ping=configured(e) && await stub().fetch("https://do/ping");
         const state=ping?.ok ? await ping.json().catch(()=>null) : null;
-        const ok=!!(state?.ok && state.profile===PROFILE && state.build===BUILD && state.harness_hash===HARNESS_HASH);
+        const ok=!!(state?.ok && state.remote===remote(e) && state.profile===PROFILE && state.build===BUILD && state.harness_hash===HARNESS_HASH);
         return Response.json({ok,brain:ok,search:PROFILE==="full" && e.SEARCH==="on",persona:"active-v4-soul-memory",
-          release:"r1",build:BUILD,profile:PROFILE,harness_hash:HARNESS_HASH},{status:ok?200:503});
+          release:"r1",inference:remote(e)?"account":"binding",build:BUILD,profile:PROFILE,harness_hash:HARNESS_HASH},{status:ok?200:503});
       }
       if (req.method!=="POST") return fail(404);
       if (path==="/admin/state") {
@@ -215,7 +238,7 @@ export class BotState {
   }
   reserve(now,n,direct) {
     const key="r1:"+day(now), spare=reserveSetting(this.env);
-    if (this.env.FREE_ONLY!=="confirmed" || !Number.isSafeInteger(spare) || spare<0 ||
+    if (!validInference(this.env) || !Number.isSafeInteger(spare) || spare<0 ||
         !Number.isSafeInteger(n) || n<=0) return null;
     return this.db.transactionSync(()=>{
       const total=this.used(key)+this.used("gemma-neurons:"+day(now));
@@ -224,6 +247,42 @@ export class BotState {
       if (!direct) this.bump(key+":social",n);
       return key;
     });
+  }
+  async infer(input,ms,stamp,estimate,direct) {
+    if(!remote(this.env)) return waitLimit(this.env.AI.run(MODEL,input),ms);
+    // Reserve a whole context before any externally billable call. An unconfirmed
+    // outcome keeps the hold. Never use a user-controlled URL, model or limit.
+    if(stamp!=="r1:"+day(Date.now()) || !Number.isInteger(input.max_tokens) ||
+       input.max_tokens<1 || input.max_tokens>900) throw Error("quota");
+    this.db.transactionSync(()=>{
+      if(this.used(EXPERIMENT)+CALL_HOLD>TRIAL_LIMIT) throw Error("quota");
+      this.bump(EXPERIMENT,CALL_HOLD);
+    });
+    let result;
+    try { result=await waitLimit(runRemote(this.env,input,ms),ms); }
+    catch {
+      const extra=Math.max(0,CALL_HOLD-estimate);
+      this.bump(stamp,extra);
+      if(!direct) this.bump(stamp+":social",extra);
+      throw Error("inference unavailable");
+    }
+    const u=result.usage||{};
+    let charged=0;
+    const a=u.prompt_tokens??u.input_tokens, b=u.completion_tokens??u.output_tokens;
+    if(Number.isSafeInteger(a) && a>0 && Number.isSafeInteger(b) && b>0){
+      charged=Math.max(estimate,Math.ceil((a*9091+b*27273)/1e6));
+    }
+    if(Number.isFinite(u.neurons) && u.neurons>0)
+      charged=Math.max(charged,estimate,Math.ceil(u.neurons));
+    if(!charged) charged=CALL_HOLD;
+    this.db.transactionSync(()=>{
+      this.bump(EXPERIMENT,charged-CALL_HOLD);
+      if(charged>estimate){
+        this.bump(stamp,charged-estimate);
+        if(!direct) this.bump(stamp+":social",charged-estimate);
+      }
+    });
+    return result;
   }
   permitted(keys,now,commit) {
     for (const [key,limit,window] of keys) {
@@ -238,7 +297,7 @@ export class BotState {
     if (path==="/ping") {
       this.sql("SELECT count(*) AS n FROM r1_epoch").one();
       if (await this.db.getAlarm()===null) await this.db.setAlarm(Date.now()+HOUR);
-      return Response.json({ok:!!configured(this.env),profile:PROFILE,build:BUILD,harness_hash:HARNESS_HASH});
+      return Response.json({ok:!!configured(this.env),profile:PROFILE,remote:remote(this.env),build:BUILD,harness_hash:HARNESS_HASH});
     }
     if (path==="/activity") {
       const cid=ids(this.env.ALLOW_GROUP)[0];
@@ -371,10 +430,11 @@ export class BotState {
         messages.at(-1).content=[{type:"text",text:messages.at(-1).content},{type:"image_url",image_url:{url:image}}];
       }
       if(stamp!=="r1:"+day(Date.now())) return busy();
-      const result=await waitLimit(this.env.AI.run(MODEL,{messages,max_tokens:tokens,
-        temperature:plan==="deep"?0.6:0.8,chat_template_kwargs:{enable_thinking:plan==="deep"}}),plan==="deep"?18000:8000);
+      const result=await this.infer({messages,max_tokens:tokens,
+        temperature:plan==="deep"?0.6:0.8,chat_template_kwargs:{enable_thinking:plan==="deep"}},
+        plan==="deep"?18000:8000,stamp,amount,direct);
       const actual=Number(result?.usage?.neurons);
-      if(Number.isFinite(actual)&&actual>amount){
+      if(!remote(this.env)&&Number.isFinite(actual)&&actual>amount){
         const extra=Math.ceil(actual)-amount;
         this.bump(stamp,extra);
         if(!direct) this.bump(stamp+":social",extra);
@@ -518,7 +578,7 @@ async function transitionText(state,e,m) {
     return res.json();
   };
   // Let Telegram retry deletion on a compatible object. Old clear is not atomic.
-  if(m.command==="forget") return fail(503);
+  if(remote(e) || m.command==="forget") return fail(503);
   if(!m.direct) return ack();
   const reply=text=>Response.json({method:"sendMessage",chat_id:Number(m.cid),
     reply_to_message_id:m.mid,text,link_preview_options:{is_disabled:true}});
