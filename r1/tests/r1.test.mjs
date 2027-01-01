@@ -20,7 +20,7 @@ function setup() {
   };
   const calls=[];
   const env={ALLOW_PRIVATE:"11",ALLOW_GROUP:"-22",GROUP_MEMBERS:"11,12,13",BOT_USERNAME:"sample_bot",
-    FREE_ONLY:"confirmed",ADMIN_SECRET:admin,WEBHOOK_SECRET:auth,
+    OTHER_NEURONS:"0",FREE_ONLY:"confirmed",ADMIN_SECRET:admin,WEBHOOK_SECRET:auth,
     AI:{run:async (_,input)=>{calls.push(input);return {response:"hello"}}},
     BOT:{get:()=>({fetch:(url,opts)=>state.fetch(new Request(url,opts))}),idFromName:x=>x}};
   const state=new BotState({storage:db},env);
@@ -49,7 +49,7 @@ test("public health and separate minimal admin",async()=>{
   const health=await json(worker.fetch(new Request("https://example.invalid/health"),env));
   assert.equal(health.ok,true);
   assert.equal((await post("{}",auth,"/admin/state","X-Tofu-Admin")).status,403);
-  const detail=await json(post("{}",admin,"/admin/state","X-Tofu-Admin"));
+  const detail=await json(post(JSON.stringify({chat_id:-22}),admin,"/admin/state","X-Tofu-Admin"));
   assert.deepEqual(Object.keys(detail),["last_ts"]);
   assert.equal((await post("{}",admin,"/admin/clear")).status,404);
   env.FREE_ONLY="";
@@ -324,4 +324,48 @@ test("broken vision stays isolated from chat and never fabricates an answer",asy
   env.GROUP_VISION="on";
   assert.equal((await json(send("",{photo}))).method,undefined);
   assert.equal(calls.length,1);
+});
+test("delayed notes, retries and old deletion cannot cross a persisted chat fence",async()=>{
+ for(const context of [dm,{}]){
+  const {env,db,send,calls,rows}=setup();
+  const exec=db.sql.exec;
+  db.sql.exec=(q,...args)=>{if(q.startsWith("INSERT INTO msgs")) throw Error("interrupted");return exec(q,...args)};
+  assert.equal((await send("tofu retry",context,99)).status,503);
+  db.sql.exec=exec;
+  await send("/forget",context,102);
+  const restarted=new BotState({storage:db},env);
+  env.BOT.get=()=>({fetch:(url,opts)=>restarted.fetch(new Request(url,opts))});
+  const before=calls.length;
+  for(const [n,text] of [[99,"tofu retry"],[101,"/remember old"],[98,"tofu old"]])
+    assert.equal((await json(send(text,context,n))).method,undefined);
+  assert.equal(calls.length,before);
+  assert.equal(rows("SELECT * FROM msgs").length,0);
+  await send("/remember fresh",context,103);
+  await send("/forget",context,100);
+  const memory=(await json(send("/memory",context,104))).text;
+  assert.match(memory,/fresh/);assert.doesNotMatch(memory,/old/);
+ }
+});
+test("missing budget or wrong timer destination fails closed",async()=>{
+ const {env,send,post,calls}=setup();
+ for(const v of [undefined,""," ","-1","00","2e3","10001"]){
+   env.OTHER_NEURONS=v;
+   assert.equal((await send("tofu")).status,503);
+ }
+ env.OTHER_NEURONS="0";
+ assert.equal((await post('{"chat_id":-99}',admin,"/admin/state","X-Tofu-Admin")).status,403);
+ assert.equal(calls.length,0);
+});
+test("UTC day change during photo retrieval cannot spend a prior reservation",async t=>{
+ const {env,send,calls}=setup();
+ env.BOT_TOKEN="fixture";env.VISION="on";
+ let now=Date.UTC(2027,0,1,23,59,59);
+ t.mock.method(Date,"now",()=>now);
+ t.mock.method(globalThis,"fetch",async url=>{
+   if(url.includes("getFile")) return Response.json({result:{file_path:"photos/a.jpg"}});
+   now+=2000;
+   return new Response(new Uint8Array([255,216,255,217]));
+ });
+ await send("/analyze",{photo:[{file_id:"pic"}]});
+ assert.equal(calls.length,0);
 });

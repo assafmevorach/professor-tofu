@@ -1,6 +1,7 @@
 // Professor Tofu R1. Bundle the four public harness files with build.mjs.
 const HARNESS = "__HARNESS_MD__";
 const HARNESS_HASH = "__HARNESS_HASH__";
+const BUILD = "__BUILD_ID__";
 const PROFILE = "full";
 const MODEL = "@cf/google/gemma-4-26b-a4b-it";
 const HOUR = 3600000, DAY = 24 * HOUR, MAX_AGE = 2 * DAY;
@@ -26,12 +27,16 @@ function timingSafeEqual(a, b) {
 function matches(a,b) {
   return typeof b==="string" && b.trim().length>=32 && timingSafeEqual(a,b);
 }
+function reserveSetting(e) {
+  return typeof e.OTHER_NEURONS==="string" && /^(0|[1-9]\d{0,3}|10000)$/.test(e.OTHER_NEURONS)
+    ? Number(e.OTHER_NEURONS) : NaN;
+}
 function configured(e) {
   const members=ids(e.GROUP_MEMBERS), priv=ids(e.ALLOW_PRIVATE), group=ids(e.ALLOW_GROUP);
   return members.length===3 && new Set(members).size===3 && members.every(x=>/^[1-9]\d*$/.test(x))
     && priv.length===1 && members.includes(priv[0]) && group.length===1 && /^-\d+$/.test(group[0])
     && /^\w{5,32}$/.test(e.BOT_USERNAME||"") && matches(e.WEBHOOK_SECRET,e.WEBHOOK_SECRET)
-    && e.BOT && e.AI && e.FREE_ONLY==="confirmed" && HARNESS_HASH.length===12;
+    && Number.isFinite(reserveSetting(e)) && e.BOT && e.AI && e.FREE_ONLY==="confirmed" && HARNESS_HASH.length===12 && BUILD.length===20;
 }
 async function bounded(req,max) {
   if (Number(req.headers.get("content-length"))>max) throw new RangeError();
@@ -48,7 +53,7 @@ async function bounded(req,max) {
 }
 function allowed(m,e) {
   if (!Number.isSafeInteger(m?.from?.id) || m.from.is_bot || m.sender_chat ||
-      !Number.isSafeInteger(m.chat?.id) || !Number.isSafeInteger(m.message_id)) return false;
+      !Number.isSafeInteger(m.chat?.id) || !Number.isSafeInteger(m.message_id) || m.message_id<=0) return false;
   const sender=String(m.from.id), cid=String(m.chat.id);
   return m.chat.type==="private" ? sender===cid && ids(e.ALLOW_PRIVATE).includes(cid) :
     ["group","supergroup"].includes(m.chat.type) && ids(e.ALLOW_GROUP).includes(cid)
@@ -81,7 +86,7 @@ function normalize(update,e) {
   if (!raw && !photo) return;
   const fid=photo && e.VISION==="on" && (direct || e.GROUP_VISION==="on") && e.BOT_TOKEN ? selected?.file_id : null;
   const text=raw.replace(/^\/\w+(?:@\w+)?\s*/,"").trim();
-  return {id:update.update_id, mid:m.message_id, cid, priv, speaker, direct:!!direct, command,
+  return {id:update.update_id, mid:m.message_id, sentAt:Number.isSafeInteger(m.date)?m.date:0, quotedId:quoted?reply.message_id:null, quotedAt:quoted?reply.date:0, cid, priv, speaker, direct:!!direct, command,
     photo, fid, text, he:/[\u0590-\u05ff]/.test(raw), blocked:secretLike.test(raw),
     // Never forward nested Telegram objects, quoted text or display names.
     replyingTo:reply && reply.chat?.id===m.chat.id && allowed(reply,e) && !reply.forward_origin ?
@@ -94,16 +99,20 @@ export default {
     const stub=()=>e.BOT.get(e.BOT.idFromName("tofu"));
     try {
       if (path==="/health" && req.method==="GET") {
-        const ok=!!configured(e) && (await stub().fetch("https://do/ping")).ok;
+        const ping=configured(e) && await stub().fetch("https://do/ping");
+        const state=ping?.ok ? await ping.json().catch(()=>null) : null;
+        const ok=!!(state?.ok && state.profile===PROFILE && state.build===BUILD && state.harness_hash===HARNESS_HASH);
         return Response.json({ok,brain:ok,search:PROFILE==="full" && e.SEARCH==="on",persona:"active-v4-soul-memory",
-          release:"r1",profile:PROFILE,harness_hash:HARNESS_HASH},{status:ok?200:503});
+          release:"r1",build:BUILD,profile:PROFILE,harness_hash:HARNESS_HASH},{status:ok?200:503});
       }
       if (req.method!=="POST") return fail(404);
       if (path==="/admin/state") {
         if (!configured(e) || e.ADMIN_SECRET===e.WEBHOOK_SECRET ||
           !matches(req.headers.get("X-Tofu-Admin"),e.ADMIN_SECRET)) return fail(403);
+        const {chat_id}=JSON.parse(new TextDecoder().decode(await bounded(req,256)));
+        if(String(chat_id)!==ids(e.ALLOW_GROUP)[0]) return fail(403);
         if (PROFILE==="limited") return Response.json({last_ts:null});
-        return await stub().fetch("https://do/activity");
+        return await stub().fetch("https://do/activity",{method:"POST",body:JSON.stringify({chat_id})});
       }
       if (path!=="/webhook") return fail(404);
       if (!matches(req.headers.get("X-Telegram-Bot-Api-Secret-Token"),e.WEBHOOK_SECRET)) return fail(403);
@@ -150,6 +159,7 @@ export class BotState {
     this.sql("CREATE INDEX IF NOT EXISTS seen_expiry ON seen(ts);"+
       "CREATE INDEX IF NOT EXISTS hit_expiry ON hits(ts);"+
       "CREATE INDEX IF NOT EXISTS msg_room ON msgs(chat_id,ts);"+
+      "CREATE TABLE IF NOT EXISTS r1_fence(cid TEXT PRIMARY KEY,mid INTEGER,ts INTEGER);"+
       "CREATE TABLE IF NOT EXISTS r1_epoch(cid TEXT PRIMARY KEY,n INTEGER);");
     this.queues=new Map();
     this.pending=new Map();
@@ -167,6 +177,16 @@ export class BotState {
     this.sweep(Date.now());
     await this.db.setAlarm(Date.now()+HOUR);
   }
+  clearChat(cid,mid,ts) {
+    this.sql("INSERT INTO r1_fence VALUES(?,?,?) ON CONFLICT(cid) DO UPDATE SET mid=max(mid,excluded.mid), ts=max(ts,excluded.ts)",cid,mid,ts);
+    this.sql("INSERT INTO r1_epoch VALUES(?,1) ON CONFLICT(cid) DO UPDATE SET n=n+1",cid);
+    this.sql("DELETE FROM msgs WHERE chat_id=?",cid);
+    this.sql("DELETE FROM notes WHERE key=? OR key=? OR key=?","memory:"+cid,"r1-memory:"+cid,"activity:"+cid);
+  }
+  stale(m) {
+    const fence=[...this.sql("SELECT mid,ts FROM r1_fence WHERE cid=?",m.cid)][0];
+    return fence && (m.mid<=fence.mid || (fence.ts>0 && !(m.sentAt>fence.ts)));
+  }
   epoch(cid) {
     return [...this.sql("SELECT n FROM r1_epoch WHERE cid=?",cid)][0]?.n||0;
   }
@@ -177,7 +197,7 @@ export class BotState {
     this.sql("INSERT INTO counters(key,n) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET n=n+excluded.n",key,n);
   }
   reserve(now,n,direct) {
-    const key="r1:"+day(now), spare=Number(this.env.OTHER_NEURONS || 0);
+    const key="r1:"+day(now), spare=reserveSetting(this.env);
     if (this.env.FREE_ONLY!=="confirmed" || !Number.isSafeInteger(spare) || spare<0 ||
         !Number.isSafeInteger(n) || n<=0) return null;
     return this.db.transactionSync(()=>{
@@ -201,11 +221,12 @@ export class BotState {
     if (path==="/ping") {
       this.sql("SELECT count(*) AS n FROM r1_epoch").one();
       if (await this.db.getAlarm()===null) await this.db.setAlarm(Date.now()+HOUR);
-      return ack();
+      return Response.json({ok:!!configured(this.env),profile:PROFILE,build:BUILD,harness_hash:HARNESS_HASH});
     }
     if (path==="/activity") {
-      if(PROFILE==="limited") return Response.json({last_ts:null});
       const cid=ids(this.env.ALLOW_GROUP)[0];
+      if(String((await req.json()).chat_id)!==cid) return fail(403);
+      if(PROFILE==="limited") return Response.json({last_ts:null});
       const row=this.sql("SELECT max(ts) AS ts FROM msgs WHERE chat_id=? AND ts>?",cid,Date.now()-MAX_AGE).one();
       const activity=[...this.sql("SELECT ts FROM notes WHERE key=?","activity:"+cid)][0]?.ts;
       return Response.json({last_ts:Math.max(activity||0,row.ts||0)||null});
@@ -223,7 +244,8 @@ export class BotState {
     const prior=m.command==="forget"?Promise.resolve():this.queues.get(cid)||Promise.resolve();
     const job=prior.then(async()=>{
       if (await this.db.getAlarm()===null) await this.db.setAlarm(Date.now()+HOUR);
-      if(this.epoch(cid)!==epoch) return this.finish(m,null);
+      if(this.stale(m) || (m.command!=="forget" && this.epoch(cid)!==epoch)) return this.finish(m,null);
+      if(m.quotedId && this.stale({...m,mid:m.quotedId,sentAt:m.quotedAt})) m.fid=null;
       return this.turn(m,epoch);
     });
     const done=job.then(r=>r.ok,()=>false);
@@ -258,9 +280,7 @@ export class BotState {
     const say=(en,il)=>direct?(he?il:en):null;
     if(command==="forget") {
       return this.db.transactionSync(()=>{
-        this.sql("INSERT INTO r1_epoch VALUES(?,1) ON CONFLICT(cid) DO UPDATE SET n=n+1",cid);
-        this.sql("DELETE FROM msgs WHERE chat_id=?",cid);
-        this.sql("DELETE FROM notes WHERE key=? OR key=?",key,"r1-memory:"+cid);
+        this.clearChat(cid,m.mid,0);
         return this.commit(m,say("Cleared this chat’s stored context and notes.","מחקתי את ההקשר והזיכרונות ששמרתי לצ׳אט הזה."));
       });
     }
@@ -332,6 +352,7 @@ export class BotState {
         if(this.epoch(cid)!==epoch) return this.finish(m,null);
         messages.at(-1).content=[{type:"text",text:messages.at(-1).content},{type:"image_url",image_url:{url:image}}];
       }
+      if(stamp!=="r1:"+day(Date.now())) return busy();
       const result=await waitLimit(this.env.AI.run(MODEL,{messages,max_tokens:tokens,
         temperature:plan==="deep"?0.6:0.8,chat_template_kwargs:{enable_thinking:plan==="deep"}}),plan==="deep"?18000:8000);
       const actual=Number(result?.usage?.neurons);
@@ -485,13 +506,14 @@ async function transitionText(state,e,m) {
     reply_to_message_id:m.mid,text,link_preview_options:{is_disabled:true}});
   const pause=()=>reply(m.he?"אני מתעדכנת כרגע, נסו שוב בעוד רגע.":"I’m updating. Please try again shortly.");
   if(!(await call("dedupe",{update_id:m.id})).fresh) return ack();
-  if(m.blocked || m.photo || m.command || needsSearch(m.text)) return pause();
   if(!(await call("rate",{checks:[["sender:"+m.cid+":"+m.speaker,5],["chat:"+m.cid,20],["global",30]]})).ok) return ack();
+  if(m.blocked || m.photo || m.command || needsSearch(m.text)) return pause();
   const messages=[{role:"system",content:"You are Professor Tofu. Reply briefly in the user's language. No external tools, history or live facts are available."},
     {role:"user",content:m.text.slice(0,2000)}];
   const estimate=reservation(messages,250,false);
   // Old storage cannot enforce a custom account reserve or a request > 200.
-  if(Number(e.OTHER_NEURONS||0)!==0 || estimate>200 || !(await call("gemma-claim",{estimate})).ok) return pause();
+  const claimDay=day(Date.now());
+  if(reserveSetting(e)!==0 || estimate>200 || !(await call("gemma-claim",{estimate})).ok || day(Date.now())!==claimDay) return pause();
   try {
     const r=await waitLimit(e.AI.run(MODEL,{messages,max_tokens:250,chat_template_kwargs:{enable_thinking:false}}),8000);
     const answer=String(r?.choices?.[0]?.message?.content||r?.response||"").trim();

@@ -13,9 +13,11 @@ export class BotState extends CurrentState {
     const now=Date.now();
     if(path==="/dedupe") {
       if(!Number.isSafeInteger(b.update_id)) return fail(400);
-      if(this.pending.has(b.update_id)) return Response.json({fresh:false});
-      const r=this.sql("INSERT OR IGNORE INTO seen(update_id,ts) VALUES (?,?)",b.update_id,now);
-      return Response.json({fresh:r.rowsWritten>0});
+      if([...this.sql("SELECT 1 FROM seen WHERE update_id=?",b.update_id)].length)
+        return Response.json({fresh:false});
+      // The legacy router ignores HTTP status and parses JSON unconditionally.
+      // Empty error body forces a retry before it can call a second provider.
+      return fail(503);
     }
     if(path==="/rate") {
       if(!Array.isArray(b.checks)||b.checks.length!==3) return Response.json({ok:false});
@@ -34,11 +36,7 @@ export class BotState extends CurrentState {
       const cid=String(b.chat_id);
       if(b.action==="clear") {
         if(![...ids(this.env.ALLOW_PRIVATE),...ids(this.env.ALLOW_GROUP)].includes(cid)) return fail(403);
-        this.db.transactionSync(()=>{
-          this.sql("INSERT INTO r1_epoch VALUES(?,1) ON CONFLICT(cid) DO UPDATE SET n=n+1",cid);
-          this.sql("DELETE FROM msgs WHERE chat_id=?",cid);
-          this.sql("DELETE FROM notes WHERE key=? OR key=?","memory:"+cid,"r1-memory:"+cid);
-        });
+        this.db.transactionSync(()=>this.clearChat(cid,0,Math.floor(now/1000)));
       }
       return Response.json({ok:true,memory:""});
     }

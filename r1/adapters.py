@@ -9,7 +9,7 @@ HEALTH = '''    import os
     if not h.get("brain"):
         problems.append("brain binding unavailable")
     if h.get("release") == "r1":
-        if h.get("harness_hash") != "EXPECTED_HASH":
+        if h.get("harness_hash") != "EXPECTED_HASH" or h.get("build") != "EXPECTED_BUILD":
             problems.append("unexpected R1 harness")
     elif not h.get("search"):
         problems.append("unexpected legacy health response")
@@ -23,7 +23,7 @@ class RefuseRedirect(urllib.request.HTTPRedirectHandler):
 secret = os.environ["TOFU_ADMIN_SECRET"]
 if len(secret.strip()) < 32 or len(allow["group_chat_ids"]) != 1:
     raise SystemExit("invalid private configuration")
-req = urllib.request.Request(ADMIN_URL, data=b"{}", headers={"X-Tofu-Admin": secret})
+req = urllib.request.Request(ADMIN_URL, data=json.dumps({"chat_id":allow["group_chat_ids"][0]}).encode(), headers={"X-Tofu-Admin": secret})
 with urllib.request.build_opener(RefuseRedirect()).open(req, timeout=10) as r:
     j = json.load(r)
 if set(j) != {"last_ts"}:
@@ -36,7 +36,7 @@ def render(name, source):
     if name == "monitor.py":
         start, end = '    if not h.get("brain"):', '    if h.get("persona")'
         manifest = json.loads(Path(__file__).with_name('manifest.json').read_text())
-        replacement = HEALTH.replace('EXPECTED_HASH', manifest['harness'])
+        replacement = HEALTH.replace('EXPECTED_HASH', manifest['harness']).replace('EXPECTED_BUILD', manifest['build'])
     elif name == "revive.py":
         import re
         start, end = 'r = subprocess.run(', 'last_ts = j.get("last_ts")'

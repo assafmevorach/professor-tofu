@@ -14,14 +14,16 @@ for(const [name,source] of [["limited",limited],["full",full]]){
  assert.equal(createHash("sha256").update(source).digest("hex"),manifest.artifacts["r1-"+name+".mjs"]);
 }
 const token="z".repeat(40);
-let blocked=0;
+let blocked=0, attempts=0, forbidden=0;
 const started=Promise.withResolvers(), resume=Promise.withResolvers();
 function version(front,back){
  const entry=`
  import router from './front.mjs';
  import {BotState as State} from './state.mjs';
  const ai=e=>({run:async(model,input)=>{
+   await e.COUNT.fetch("https://counter.invalid/"+(model==="@cf/google/gemma-4-26b-a4b-it"?"allowed":"forbidden"));
    if(model!=="@cf/google/gemma-4-26b-a4b-it")throw Error("unexpected model");
+   if(JSON.stringify(input).includes("error-fixture")) throw Error("quota");
    if(JSON.stringify(input).includes("slow-fixture"))await e.BARRIER.fetch("https://fixture.invalid/hold");
    return {response:"synthetic"};
  }});
@@ -35,15 +37,15 @@ function version(front,back){
    modules:[["handler",entry],["front",front],["state",back]].map(([name,contents])=>
      ({type:"ESModule",path:process.cwd()+"/"+name+".mjs",contents})),
    durableObjects:{BOT:{className:"BotState",useSQLite:true}},
-   bindings:{GROUP_MEMBERS:"11,12,13",ALLOW_GROUP:"-22",ALLOW_PRIVATE:"11",BOT_USERNAME:"sample_bot",
+   bindings:{OTHER_NEURONS:"0",GEMINI_API_KEY:"dummy",GROUP_MEMBERS:"11,12,13",ALLOW_GROUP:"-22",ALLOW_PRIVATE:"11",BOT_USERNAME:"sample_bot",
      WEBHOOK_SECRET:token,ADMIN_SECRET:"b".repeat(40),FREE_ONLY:"confirmed"},
-   serviceBindings:{BARRIER:async()=>{started.resolve();await resume.promise;return new Response(null,{status:204})}},
+   serviceBindings:{COUNT:async req=>{attempts++;if(req.url.endsWith("forbidden"))forbidden++;return new Response(null,{status:204})},BARRIER:async()=>{started.resolve();await resume.promise;return new Response(null,{status:204})}},
    outboundService:()=>{blocked++;return new Response(null,{status:403})}};
 }
 const mf=new Miniflare(version(old,old));
 async function send(id,text="tofu hello"){
  const r=await mf.dispatchFetch("https://local.invalid/webhook",{method:"POST",headers:{"X-Telegram-Bot-Api-Secret-Token":token},
- body:JSON.stringify({update_id:id,message:{message_id:id,chat:{id:-22,type:"group"},from:{id:id>=25?13:12},text}})});
+ body:JSON.stringify({update_id:id,message:{message_id:id,date:Math.floor(Date.now()/1000)+id,chat:{id:-22,type:"group"},from:{id:id===21||id>=90?11:id>=25?13:12},text}})});
  const j=await r.json().catch(()=>({}));
  return [r.status,j.method||"none",j.text||""];
 }
@@ -80,21 +82,26 @@ try{
  // injects a fake AI binding. Old/new combinations model independently routed requests.
  await mf.setOptions(version(limited,old));
  assert.deepEqual(await send(20),reply);
- assert.equal((await send(29,"/forget"))[0],503);
+ assert.equal((await send(19,"/forget"))[0],503);
  await mf.setOptions(version(old,limited));
  assert.deepEqual(await send(20),skip);
- assert.deepEqual(await send(21),reply);
+ const initial=attempts;
+ for(const [id,text] of [[21,"tofu hello"],[91,"/image test"],[92,"tofu error-fixture"]])
+   assert.equal((await send(id,text))[0],502);
+ assert.equal(attempts,initial);assert.equal(forbidden,0);assert.equal(blocked,0);
  await mf.setOptions(version(limited,limited));
- assert.deepEqual(await send(21),skip);
+ assert.deepEqual(await send(21),reply);
  await checkAuth();
- assert.match((await send(29,"/forget"))[2],/Cleared/);
+ assert.match((await send(19,"/forget"))[2],/Cleared/);
  assert.equal((await (await mf.dispatchFetch("https://local.invalid/health")).json()).profile,"limited");
- const activity=async()=> (await mf.dispatchFetch("https://local.invalid/admin/state",{method:"POST",headers:{"X-Tofu-Admin":"b".repeat(40)}})).json();
+ const activity=async()=> (await mf.dispatchFetch("https://local.invalid/admin/state",{method:"POST",body:JSON.stringify({chat_id:-22}),headers:{"X-Tofu-Admin":"b".repeat(40)}})).json();
  assert.deepEqual(await activity(),{last_ts:null});
  assert.deepEqual(await send(22,"casual conversation"),skip);
  await mf.setOptions(version(full,limited));
+ assert.equal((await mf.dispatchFetch("https://local.invalid/health")).status,503);
  assert.deepEqual(await send(23),reply);
  await mf.setOptions(version(limited,full));
+ assert.equal((await mf.dispatchFetch("https://local.invalid/health")).status,503);
  assert.deepEqual(await send(23),skip);
  assert.deepEqual(await send(24),skip); // sixth direct turn in a minute
  assert.deepEqual(await send(25),reply);
@@ -103,7 +110,7 @@ try{
  await checkAuth();
  const health=await (await mf.dispatchFetch("https://local.invalid/health")).json();
  assert.equal(health.profile,"full"); assert.equal(health.harness_hash,manifest.harness);
- assert.equal(health.ok,true);
+ assert.equal(health.ok,true);assert.equal(health.build,manifest.build);
  assert.ok((await activity()).last_ts>0);
  console.log("both packaged profiles and all adjacent mixed-version pairs passed");
  const internal=async(path,body)=>{
@@ -112,7 +119,7 @@ try{
  };
  const pending=send(30,"tofu slow-fixture");
  await Promise.race([started.promise,new Promise((_,reject)=>setTimeout(()=>reject(Error("barrier timeout")),3000).unref())]);
- assert.equal((await (await internal("dedupe",{update_id:30})).json()).fresh,false);
+ assert.equal((await internal("dedupe",{update_id:30})).status,503);
  await internal("memory",{action:"clear",chat_id:"-22"});
  await internal("add",{role:"model",text:"late",chat_id:"-22"});
  resume.resolve();
@@ -126,6 +133,8 @@ try{
  assert.deepEqual(await activity(),{last_ts:null});
  console.log("rollback to limited package passed");
  await mf.setOptions(version(full,full));
+ assert.equal((await send(91,"/image test"))[1],"sendMessage");
+ assert.match((await send(92,"tofu error-fixture"))[2],/unavailable/);
  const dup=await Promise.all([send(36),send(36)]);
  assert.equal(dup.filter(x=>x[1]==="sendMessage").length,1);
  const ask=async n=>(await internal("gemma-claim",{estimate:n})).json();
@@ -133,6 +142,6 @@ try{
  assert.equal((await ask(1)).ok,true);
  await mf.setOptions(version(limited,limited));
  assert.deepEqual(await send(36),skip);
- assert.equal(blocked,0);
+ assert.equal(blocked,0);assert.equal(forbidden,0);
  console.log("concurrent duplicate, shared budget and zero remote calls passed");
 }finally{resume.resolve();await mf.dispose()}
