@@ -37,7 +37,7 @@ function version(front,back){
    modules:[["handler",entry],["front",front],["state",back]].map(([name,contents])=>
      ({type:"ESModule",path:process.cwd()+"/"+name+".mjs",contents})),
    durableObjects:{BOT:{className:"BotState",useSQLite:true}},
-   bindings:{OTHER_NEURONS:"0",GEMINI_API_KEY:"dummy",GROUP_MEMBERS:"11,12,13",ALLOW_GROUP:"-22",ALLOW_PRIVATE:"11",BOT_USERNAME:"sample_bot",
+   bindings:{OTHER_NEURONS:"0",GEMINI_API_KEY:"dummy",ACCESS_MODE:"closed-group",ALLOW_GROUP:"-22",ALLOW_PRIVATE:"11",BOT_USERNAME:"sample_bot",
      WEBHOOK_SECRET:token,ADMIN_SECRET:"b".repeat(40),FREE_ONLY:"confirmed"},
    serviceBindings:{COUNT:async req=>{attempts++;if(req.url.endsWith("forbidden"))forbidden++;return new Response(null,{status:204})},BARRIER:async()=>{started.resolve();await resume.promise;return new Response(null,{status:204})}},
    outboundService:()=>{blocked++;return new Response(null,{status:403})}};

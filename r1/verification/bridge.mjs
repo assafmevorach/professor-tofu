@@ -35,7 +35,7 @@ export class BotState extends CurrentState {
     if(path==="/memory") {
       const cid=String(b.chat_id);
       if(b.action==="clear") {
-        if(![...ids(this.env.ALLOW_PRIVATE),...ids(this.env.ALLOW_GROUP)].includes(cid)) return fail(403);
+        if(![...(closed(this.env)?[]:ids(this.env.ALLOW_PRIVATE)),...ids(this.env.ALLOW_GROUP)].includes(cid)) return fail(403);
         this.db.transactionSync(()=>this.clearChat(cid,0,Math.floor(now/1000)));
       }
       return Response.json({ok:true,memory:""});

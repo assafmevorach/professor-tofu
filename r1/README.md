@@ -38,3 +38,9 @@ Optional SEARCH=on enables explicit /search and /weather queries. Use only publi
 ## Operations
 
 See [REVIEW.md](REVIEW.md) for approval gates, the staged transition and recovery constraints. The companion adapter reads the existing local monitor or timer as text and prints a replacement for private review. The generated scripts use existing live integrations if executed. Do not run them during offline checks. Configure TOFU_PROFILE to match the serving profile and TOFU_ADMIN_SECRET to match ADMIN_SECRET in the private scheduler environment. The monitor checks release, profile, build and expected harness. The timer sends its configured group ID with the admin request. Both the router and state reject mismatches. Keep one schedule only.
+
+## Single closed-group deployment
+
+ACCESS_MODE=closed-group deliberately delegates participant admission to the membership of one ALLOW_GROUP. Omit GROUP_MEMBERS in this mode. No private chat is accepted, even when a previous ALLOW_PRIVATE binding is present. Any new human group member would be included. Use the explicit roster instead if membership changes. The router computes chat-scoped pseudonyms without sending numeric sender IDs to inference. Rotating the webhook secret changes the labels.
+
+For the existing timer only, TIMER_COMPAT=on in this mode accepts the existing Telegram webhook credential and the exact configured group ID on /admin/state. It reports null or a synthetic six-hour cutoff so the timer can decide whether to revive. It cannot return actual activity time, notes or history. Do not run a second schedule. Disable this option once the timer uses the separate admin credential.

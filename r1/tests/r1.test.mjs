@@ -369,3 +369,21 @@ test("UTC day change during photo retrieval cannot spend a prior reservation",as
  await send("/analyze",{photo:[{file_id:"pic"}]});
  assert.equal(calls.length,0);
 });
+test("closed group mode requires a single exact group, ignores DMs and gives stable private labels",async()=>{
+ const {env,send,rows,calls,post}=setup();
+ env.ACCESS_MODE="closed-group";delete env.GROUP_MEMBERS;
+ assert.equal((await json(send("tofu DM",dm))).method,undefined);
+ await send("tofu outsider",{chat:{id:-33,type:"supergroup"}});
+ assert.equal(rows("SELECT * FROM seen").length,0);
+ for (const id of [7011,7022,7011]) await send("tofu hi",{from:{id,first_name:"PRIVATE_NAME"}});
+ const labels=calls.map(c=>JSON.parse(c.messages.at(-1).content).current.speaker);
+ assert.equal(calls.length,3);assert.equal(labels[0],labels[2]);assert.notEqual(labels[0],labels[1]);
+ assert.match(labels[0],/^Peer-[0-9a-f]{16}$/);
+ assert.doesNotMatch(JSON.stringify(calls),/PRIVATE_NAME|"7011"|"7022"/);
+ assert.equal(JSON.parse(calls.at(-1).messages.at(-1).content).history.length,4);
+ env.TIMER_COMPAT="on";
+ const activity=id=>post(JSON.stringify({chat_id:id,include_history:true}),auth,"/admin/state");
+ assert.equal((await activity(-33)).status,403);
+ assert.deepEqual(await json(activity(-22)),{last_ts:null});
+ env.ALLOW_GROUP="-22,-33";assert.equal((await send("tofu")).status,503);
+});
