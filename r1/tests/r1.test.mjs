@@ -1,0 +1,271 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {DatabaseSync} from "node:sqlite";
+import worker,{BotState,mode} from "../candidate.mjs";
+globalThis.fetch=()=>{throw new Error("network disabled")};
+const auth="a".repeat(40), admin="b".repeat(40);
+function setup() {
+  const sql=new DatabaseSync(":memory:");
+  let alarm=null, seq=0;
+  const db={
+    sql:{exec(q,...a) {
+      if(q.includes(";")) return sql.exec(q);
+      const rows=sql.prepare(q).all(...a);
+      rows.one=()=>{assert.equal(rows.length,1);return rows[0]};
+      return rows;
+    }},
+    transactionSync(fn){sql.exec("BEGIN");try{const out=fn();sql.exec("COMMIT");return out}
+      catch(err){sql.exec("ROLLBACK");throw err}},
+    getAlarm:async()=>alarm,setAlarm:async ts=>{alarm=ts}
+  };
+  const calls=[];
+  const env={ALLOW_PRIVATE:"11",ALLOW_GROUP:"-22",GROUP_MEMBERS:"11,12,13",BOT_USERNAME:"sample_bot",
+    FREE_ONLY:"confirmed",ADMIN_SECRET:admin,WEBHOOK_SECRET:auth,
+    AI:{run:async (_,input)=>{calls.push(input);return {response:"hello"}}},
+    BOT:{get:()=>({fetch:(url,opts)=>state.fetch(new Request(url,opts))}),idFromName:x=>x}};
+  const state=new BotState({storage:db},env);
+  function post(body,token=auth,path="/webhook",header="X-Telegram-Bot-Api-Secret-Token"){
+    return worker.fetch(new Request("https://example.invalid"+path,{method:"POST",body,
+      headers:token?{[header]:token}:{}}),env);
+  }
+  const send=(text,extra={},id=++seq)=>post(JSON.stringify({update_id:id,message:{
+    message_id:id,chat:{type:"group",id:-22},from:{id:12,first_name:"PRIVATE_NAME"},
+    text,...extra}}));
+  const rows=q=>sql.prepare(q).all();
+  return {db,env,state,send,post,calls,rows,sql};
+}
+const dm={chat:{type:"private",id:11},from:{id:11}};
+const json=async response=>(await response).json();
+test("missing and wrong credentials fail closed",async()=>{
+  const {post,env,rows}=setup();
+  for(const s of ["",admin]) assert.equal((await post("{}",s)).status,403);
+  delete env.WEBHOOK_SECRET;
+  assert.equal((await post("{}","")).status,403);
+  assert.equal(rows("SELECT * FROM seen").length,0);
+});
+test("public health and separate minimal admin",async()=>{
+  const {env,post,send}=setup();
+  await send("tofu private-content");
+  const health=await json(worker.fetch(new Request("https://example.invalid/health"),env));
+  assert.equal(health.ok,true);
+  assert.equal((await post("{}",auth,"/admin/state","X-Tofu-Admin")).status,403);
+  const detail=await json(post("{}",admin,"/admin/state","X-Tofu-Admin"));
+  assert.deepEqual(Object.keys(detail),["last_ts"]);
+  assert.equal((await post("{}",admin,"/admin/clear")).status,404);
+  env.FREE_ONLY="";
+  assert.equal((await send("tofu")).status,503);
+});
+test("bounded bytes and required envelope",async()=>{
+  const {post}=setup();
+  assert.equal((await post("א".repeat(34000))).status,413);
+  assert.equal((await post("{}")).status,400);
+  assert.equal((await post("{")).status,400);
+});
+test("strict group and DM scope before storage",async()=>{
+  const {send,rows,calls}=setup();
+  for(const extra of [{from:{id:14}},{from:{id:12,is_bot:true}},{chat:{id:-23,type:"group"}},
+    {sender_chat:{id:-22}}, {forward_origin:{}},{chat:{type:"private",id:11}}])
+    assert.equal((await json(send("tofu hi",extra))).method,undefined);
+  await send("/forget@different_bot");
+  assert.equal(calls.length,0);
+  assert.equal(rows("SELECT * FROM seen").length,0);
+});
+test("speaker labels, quoted bystanders and DM separation",async()=>{
+  const {send,calls}=setup();
+  await send("DM_CANARY",dm);
+  await send("טופו מה קורה",{reply_to_message:{from:{id:99},text:"QUOTE_CANARY"}});
+  await send("tofu hi",{from:{id:13,first_name:"PRIVATE_NAME"}});
+  const last=JSON.stringify(calls.at(-1));
+  assert.doesNotMatch(last,/PRIVATE_NAME|DM_CANARY|QUOTE_CANARY/);
+  assert.match(last,/Friend2/);assert.match(last,/Friend3/);
+  await send("again",dm);
+  assert.doesNotMatch(JSON.stringify(calls.at(-1)),/Friend2|Friend3/);
+});
+test("explicit notes, no model writes, forget isolated",async()=>{
+  const {send,env,rows}=setup();
+  env.AI.run=async()=>({response:"SILENCE\nLEARN: bad"});
+  await send("small talk");
+  await send("/remember apples",dm);
+  await send("/remember coffee");
+  assert.equal((await json(send("/memory"))).text.trim(),"Friend2: coffee");
+  await send("/forget");
+  assert.doesNotMatch((await json(send("/memory"))).text,/coffee|bad/);
+  assert.match((await json(send("/memory",dm))).text,/apples/);
+  assert.equal(rows("SELECT * FROM msgs").length,0);
+});
+test("pending inference cannot restore forgotten information",async()=>{
+  const {send,env,rows}=setup();
+  const started=Promise.withResolvers(), release=Promise.withResolvers();
+  env.AI.run=()=>{started.resolve();return release.promise};
+  const old=send("tofu forgotten");
+  await started.promise;
+  const queued=send("tofu second");
+  await new Promise(resolve=>setImmediate(resolve));
+  await send("/forget");
+  release.resolve({response:"forgotten"});
+  for(const r of await Promise.all([old,queued])) assert.equal((await r.json()).method,undefined);
+  assert.equal(rows("SELECT * FROM msgs").length,0);
+});
+test("legacy tables and idle expiry",async()=>{
+  const {state,sql,rows,send}=setup();
+  sql.prepare("INSERT INTO msgs VALUES(?,?,?,?,?)").run("-22","user","legacy","old",Date.now()-49*3600000);
+  sql.prepare("INSERT INTO notes VALUES(?,?,?)").run("memory:-22","legacy-note",1);
+  await state.alarm();
+  assert.equal(rows("SELECT * FROM msgs").length,0);
+  assert.match((await json(send("/memory"))).text,/legacy-note/);
+  await send("/forget");
+  assert.equal(rows("SELECT * FROM notes WHERE key LIKE '%memory:%'").length,0);
+});
+test("adaptive thinking uses only raw current message",async()=>{
+  const {send,calls}=setup();
+  await send("tofu hello");
+  await send("טופו תסבירי לעומק");
+  assert.deepEqual(calls.map(c=>c.max_tokens),[500,900]);
+  assert.equal(calls[0].chat_template_kwargs.enable_thinking,false);
+  assert.equal(mode("quantum",false),"assess");
+  assert.equal(mode("x".repeat(601),true),"deep");
+});
+test("current turn survives full notes",async()=>{
+  const {send,sql,calls}=setup();
+  sql.prepare("INSERT INTO notes VALUES(?,?,?)").run("r1-memory:-22","a ".repeat(1500),1);
+  await send("tofu "+"test ".repeat(800)+"END_MARKER");
+  assert.match(calls[0].messages.at(-1).content,/END_MARKER/);
+});
+test("one inference and response across concurrent duplicate updates",async()=>{
+  const {send,calls}=setup();
+  const replies=await Promise.all([1,2,3].map(()=>json(send("tofu hi",{},101))));
+  assert.equal(calls.length,1);
+  assert.equal(replies.filter(r=>r.method).length,1);
+  assert.equal((await json(send("tofu hi",{},101))).method,undefined);
+});
+test("transaction failure leaves update retryable",async()=>{
+  const {send,db,rows}=setup();
+  const exec=db.sql.exec;
+  db.sql.exec=(q,...a)=>{if(q.startsWith("INSERT INTO msgs"))throw Error("disk");return exec(q,...a)};
+  assert.equal((await send("tofu",{},50)).status,503);
+  assert.equal(rows("SELECT * FROM seen").length,0);
+  db.sql.exec=exec;
+  assert.equal((await json(send("tofu",{},50))).method,"sendMessage");
+});
+test("same chat ordered across concurrent turns",async()=>{
+  const {send,calls}=setup();
+  await Promise.all([send("tofu first"),send("tofu second")]);
+  assert.match(calls[1].messages.at(-1).content,/first/);
+});
+test("pending cost, rollover and cleanup",()=>{
+  const {state,env}=setup(), n=Date.UTC(2027,0,1);
+  state.bump("gemma-neurons:2027-01-01",500);
+  assert.equal(state.reserve(n,7500,true),"r1:2027-01-01");
+  state.sweep(n);
+  assert.equal(state.reserve(n,1,true),null);
+  const tomorrow=n+86400000;
+  env.OTHER_NEURONS="9900";
+  assert.equal(state.reserve(tomorrow,101,true),null);
+  assert.ok(state.reserve(tomorrow,100,true));
+  assert.equal(state.reserve(tomorrow,1,true),null);
+  env.OTHER_NEURONS="invalid";
+  assert.equal(state.reserve(tomorrow,1,true),null);
+});
+test("usage overestimate never refunded and excess recorded",async()=>{
+  const {send,state,env}=setup();
+  env.AI.run=async()=>({response:"OK",usage:{neurons:777}});
+  await send("tofu");
+  assert.equal(state.used("r1:"+new Date().toISOString().slice(0,10)),777);
+});
+test("cap exhaustion never routes to fallback or images",async()=>{
+  const {send,calls,env}=setup();
+  env.OTHER_NEURONS="10000";env.GEMINI_API_KEY="synthetic";
+  await send("tofu");await send("/image apple");await send("just chatting");
+  assert.equal(calls.length,0);
+});
+test("silence does not consume speaking cooldown",async()=>{
+  const {env,send}=setup();let n=0;
+  env.AI.run=async()=>({response:++n===1?"SILENCE":"comment"});
+  assert.equal((await json(send("one"))).method,undefined);
+  assert.equal((await json(send("two"))).text,"comment");
+  assert.equal((await json(send("three"))).method,undefined);
+  assert.equal((await json(send("tofu four"))).text,"comment");
+  assert.equal(n,3);
+});
+test("proactive failures stay silent, explicit gets honest fallback",async()=>{
+  const {env,send}=setup();env.AI.run=async()=>{throw Error("synthetic")};
+  assert.equal((await json(send("hello"))).method,undefined);
+  assert.match((await json(send("tofu"))).text,/unavailable/);
+});
+test("private queries, unsupported photos and credentials stay local",async()=>{
+  const {send,calls,rows,env}=setup();
+  env.SEARCH="on";
+  await send("tofu latest news");
+  await send("/search https://example.invalid");
+  await send("tofu password: xyz");
+  await send("",{photo:[{file_id:"dummy"}]});
+  assert.equal(calls.length,0);assert.equal(rows("SELECT * FROM msgs").length,0);
+});
+test("hourly and daily social limits and 50-row bound",async()=>{
+  const {state,send,rows}=setup();
+  for(let i=0;i<60;i++) await send("small talk");
+  assert.equal(rows("SELECT * FROM msgs").length,50);
+  const now=Date.now();
+  for(const [key,limit,period] of [["h:-22",3,3600000],["d:-22",10,86400000]]){
+    const rule=[[key,limit,period]];
+    for(let i=1;i<limit;i++)assert.ok(state.permitted(rule,now+1000,true));
+    assert.equal(state.permitted(rule,now+1001,true),false);
+    assert.ok(state.permitted(rule,now+period+2000,false));
+  }
+});
+test("roster misconfiguration never enables unknown people",async()=>{
+  const {send,env,rows}=setup();
+  for(const group of ["11,12,12","11,12","11,12,13,14","12,13,14"]){
+    env.GROUP_MEMBERS=group;assert.equal((await send("tofu")).status,503);
+  }
+  assert.equal(rows("SELECT * FROM seen").length,0);
+});
+test("fake photo download is bounded, group vision optional and transient",async t=>{
+  const {send,env,calls,rows}=setup();
+  env.VISION="on";env.BOT_TOKEN="dummy";
+  const photo={photo:[{file_id:"small"},{file_id:"large"}]};
+  let seen=[];
+  t.mock.method(globalThis,"fetch",async url=>{
+    seen.push(url);
+    if(url.endsWith("file_id=large"))return Response.json({result:{file_size:4,file_path:"photos/a.jpg"}});
+    if(url.endsWith("/photos/a.jpg"))return new Response(new Uint8Array([255,216,255,217]));
+    throw Error("unexpected");
+  });
+  await send("",photo);
+  assert.equal(seen.length,0);
+  env.GROUP_VISION="on";
+  await send("",photo);
+  assert.equal(seen.length,2);
+  assert.match(calls[0].messages.at(-1).content[1].image_url.url,/^data:image/);
+  assert.equal(rows("SELECT * FROM imgs").length,0);
+  assert.equal(rows("SELECT * FROM msgs").length,0);
+});
+test("fake weather never forwards surrounding chat and rejects uncited facts",async t=>{
+  const {send,env}=setup();
+  env.SEARCH="on";
+  const urls=[];
+  t.mock.method(globalThis,"fetch",async url=>{
+    urls.push(url);return Response.json({current_condition:[{temp_C:"16",weatherDesc:[{value:"sunny"}]}]});
+  });
+  assert.match((await json(send("/weather London"))).text,/verify/);
+  env.AI.run=async()=>({response:"16 C [1]"});
+  assert.match((await json(send("/weather London"))).text,/wttr\.in\/London/);
+  assert.deepEqual(urls,Array(2).fill("https://wttr.in/London?format=j1"));
+});
+test("legacy duplicate and fresh retry after object restart",async()=>{
+  const {db,env,send,sql}=setup();
+  sql.prepare("INSERT INTO seen VALUES(?,?)").run(81,Date.now());
+  const fresh=new BotState({storage:db},env);
+  env.BOT.get=()=>({fetch:(u,o)=>fresh.fetch(new Request(u,o))});
+  assert.equal((await json(send("tofu",{},81))).method,undefined);
+  assert.equal((await json(send("tofu",{},82))).method,"sendMessage");
+});
+test("bounded direct requests and explicit commands",async()=>{
+  const {send,calls}=setup();
+  for(let i=0;i<6;i++)await send("tofu hello");
+  assert.equal(calls.length,5);
+  assert.match((await json(send("/forget"))).text,/Cleared/);
+  const other=setup();
+  assert.match((await json(other.send("/repo SOUL"))).text,/group soul/);
+  assert.equal(other.calls.length,0);
+});
