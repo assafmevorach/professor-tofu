@@ -471,3 +471,32 @@ test("inference route or account mismatch cannot dispatch",async()=>{
  }
  assert.equal(calls.length,0);
 });
+test("closed group with owner DMs isolates history, notes and deletion",async()=>{
+ const {env,send,calls,rows}=setup();
+ env.ACCESS_MODE="closed-group";delete env.GROUP_MEMBERS;env.OWNER_DM="on";
+ for(const [id,sender] of [[12,12],[11,12],[12,11]]){
+   assert.equal((await json(send("hello",{chat:{type:"private",id},from:{id:sender}}))).method,undefined);
+ }
+ assert.equal(rows("SELECT * FROM seen").length,0);
+ await send("/remember private-note",dm);
+ await send("/remember group-note");
+ const reply=await json(send("private-question",dm));
+ assert.equal(reply.method,"sendMessage");assert.equal(reply.chat_id,11);
+ assert.doesNotMatch(JSON.stringify(calls.at(-1)),/group-note/);
+ assert.match(JSON.stringify(calls.at(-1)),/private-note/);
+ assert.equal((await json(send("tofu group-question"))).chat_id,-22);
+ assert.doesNotMatch(JSON.stringify(calls.at(-1)),/private-note|private-question/);
+ await send("another question",dm);
+ assert.doesNotMatch(JSON.stringify(calls.at(-1)),/group-question|group-note/);
+ await send("/forget",dm);
+ assert.doesNotMatch((await json(send("/memory",dm))).text,/private-note/);
+ assert.match((await json(send("/memory"))).text,/group-note/);
+});
+test("owner opt-in rejects missing, malformed or multiple identities",async()=>{
+ const {env,send,calls}=setup();
+ env.ACCESS_MODE="closed-group";delete env.GROUP_MEMBERS;env.OWNER_DM="on";
+ for(const id of ["","11,12","-22","0","11x"]) {
+   env.ALLOW_PRIVATE=id;assert.equal((await send("hi",dm)).status,503);
+ }
+ assert.equal(calls.length,0);
+});

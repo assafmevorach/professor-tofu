@@ -41,7 +41,7 @@ See [REVIEW.md](REVIEW.md) for approval gates, the staged transition and recover
 
 ## Single closed-group deployment
 
-ACCESS_MODE=closed-group deliberately delegates participant admission to the membership of one ALLOW_GROUP. Omit GROUP_MEMBERS in this mode. No private chat is accepted, even when a previous ALLOW_PRIVATE binding is present. Any new human group member would be included. Use the explicit roster instead if membership changes. The router computes chat-scoped pseudonyms without sending numeric sender IDs to inference. Rotating the webhook secret changes the labels.
+ACCESS_MODE=closed-group deliberately delegates participant admission to the membership of one ALLOW_GROUP. Omit GROUP_MEMBERS in this mode. Private chats default to off. OWNER_DM=on enables only the single positive Telegram user ID in ALLOW_PRIVATE. The sender and private chat must both match it. Notes, recent messages and /forget are scoped to the chat. Inference shares the existing spending limits. Any new human group member would be included. Use the explicit roster instead if membership changes. The router computes chat-scoped pseudonyms without sending numeric sender IDs to inference. Rotating the webhook secret changes the labels.
 
 For the existing timer only, TIMER_COMPAT=on in this mode accepts the existing Telegram webhook credential and the exact configured group ID on /admin/state. It reports null or a synthetic six-hour cutoff so the timer can decide whether to revive. It cannot return actual activity time, notes or history. Do not run a second schedule. Disable this option once the timer uses the separate admin credential.
 

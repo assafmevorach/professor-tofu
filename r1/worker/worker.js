@@ -31,7 +31,7 @@ function reserveSetting(e) {
   return typeof e.OTHER_NEURONS==="string" && /^(0|[1-9]\d{0,3}|10000)$/.test(e.OTHER_NEURONS)
     ? Number(e.OTHER_NEURONS) : NaN;
 }
-// Optional mode for a single closed Telegram group. Never enables DMs.
+// Optional mode for a single closed Telegram group. Owner DMs require an explicit opt-in.
 function closed(e) {return e.ACCESS_MODE==="closed-group";}
 // Cross-account mode has a single inference destination. No provider hopping.
 const EXPERIMENT="trial:gemma4:v1"; // retained across UTC resets, switches and alarms
@@ -56,7 +56,12 @@ async function runRemote(e,input,ms) {
   if(body.success!==true || !body.result) throw Error("inference");
   return body.result;
 }
+function ownerDM(e,cid) {
+  const owner=String(e.ALLOW_PRIVATE||"").trim();
+  return e.OWNER_DM==="on" && /^[1-9]\d*$/.test(owner) && Number.isSafeInteger(Number(owner)) && owner===cid;
+}
 function configured(e) {
+  if(closed(e) && e.OWNER_DM==="on" && !ownerDM(e,String(e.ALLOW_PRIVATE||"").trim())) return false;
   const members=ids(e.GROUP_MEMBERS), priv=ids(e.ALLOW_PRIVATE), group=ids(e.ALLOW_GROUP);
   if(e.ACCESS_MODE && !closed(e)) return false;
   return (closed(e) ? !members.length : (members.length===3 && new Set(members).size===3 && members.every(x=>/^[1-9]\d*$/.test(x))
@@ -81,7 +86,7 @@ function allowed(m,e) {
   if (!Number.isSafeInteger(m?.from?.id) || m.from.is_bot || m.sender_chat ||
       !Number.isSafeInteger(m.chat?.id) || !Number.isSafeInteger(m.message_id) || m.message_id<=0) return false;
   const sender=String(m.from.id), cid=String(m.chat.id);
-  return m.chat.type==="private" ? !closed(e) && sender===cid && ids(e.ALLOW_PRIVATE).includes(cid) :
+  return m.chat.type==="private" ? sender===cid && (closed(e)?ownerDM(e,cid):ids(e.ALLOW_PRIVATE).includes(cid)) :
     ["group","supergroup"].includes(m.chat.type) && ids(e.ALLOW_GROUP).includes(cid)
     && m.from.id>0 && (closed(e) || ids(e.GROUP_MEMBERS).includes(sender));
 }
@@ -319,7 +324,11 @@ export class BotState {
     if(path!==(remote(this.env)?"/account-turn":"/turn")) return fail(503);
     const m=await req.json(), {cid,id}=m;
     if(remote(this.env) && (!validInference(this.env) || m.destination!==this.env.TOFU_INFERENCE_ACCOUNT)) return fail(503);
-    if(closed(this.env) && (m.priv || cid!==ids(this.env.ALLOW_GROUP)[0] || !/^Peer-[a-f0-9]{16}$/.test(m.speaker))) return fail(403);
+    if(closed(this.env)) {
+      if(m.priv===true) {
+        if(!ownerDM(this.env,cid) || m.speaker!=="DM" || !m.direct) return fail(403);
+      } else if(cid!==ids(this.env.ALLOW_GROUP)[0] || !/^Peer-[a-f0-9]{16}$/.test(m.speaker)) return fail(403);
+    }
     if (this.pending.has(id)) {
       const success=await this.pending.get(id);
       return success?ack():fail();
