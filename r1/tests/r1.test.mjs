@@ -625,9 +625,7 @@ test("all three group speakers get the same personality without an owner signal"
    const {send,calls}=r2setup();
    await send("Tofu, what should we cook?",{from:{id}});
    const [system,user]=calls[0].messages;
-   assert.match(system.content,/Vegan by conviction/);
-   assert.match(system.content,/bookish/);
-   assert.match(system.content,/Ownership grants no social priority/);
+   assert.match(system.content,/equal consideration/);
    assert.match(system.content,/respond to that feeling before advice/);
    const payload=JSON.parse(user.content);
    assert.match(payload.current.speaker,/^Peer-[a-f0-9]{16}$/);

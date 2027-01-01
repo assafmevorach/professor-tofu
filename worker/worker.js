@@ -1,7 +1,7 @@
 // Tofu Telegram bot on Cloudflare Worker + Durable Object.
 // No bot token here: replies return as webhook response method.
 // Secrets: WEBHOOK_SECRET, GEMINI_API_KEY, ALLOW_PRIVATE, ALLOW_GROUP.
-const BOT_USERNAME = "ProfessorAI1023_bot";
+const BOT_USERNAME = "example_bot";
 // Harness: SOUL.md, MEMORY.md, AGENTS.md embedded at deploy time by
 // deploy.py, single source of truth. Placeholder replaced on deploy.
 const HARNESS = "__HARNESS_MD__";
@@ -639,7 +639,7 @@ export default {
         const id = crypto.randomUUID().replace(/-/g, "");
         await call("/img-put", { id, b64 });
         return Response.json({ method: "sendPhoto", chat_id: chat.id,
-          photo: "https://tg.networkportland.com/img/" + id,
+          photo: "https://bot.example.invalid/img/" + id,
           caption: hebrew ? "ציירתי. אל תהיו קשוחים." : "I painted this. Be gentle.",
           reply_to_message_id: m.message_id });
       } catch (e) {

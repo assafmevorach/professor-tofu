@@ -1,4 +1,5 @@
-// Professor Tofu R1. Bundle the four public harness files with build.mjs.
+// Professor Tofu R1. Build the profile separately from public examples.
+const EXAMPLES = "__PUBLIC_EXAMPLES__";
 const HARNESS = "__HARNESS_MD__";
 const HARNESS_HASH = "__HARNESS_HASH__";
 const BUILD = "__BUILD_ID__";
@@ -540,9 +541,8 @@ export class BotState {
       }
       if(command==="repo") {
         const file=m.text.toUpperCase().replace(/\.MD$/,"");
-        const data=HARNESS.split("\n\n# ");
-        const index=["IDENTITY","SOUL","MEMORY","AGENTS"].indexOf(file);
-        return this.finish(m,index<0?"Use /repo IDENTITY, SOUL, MEMORY or AGENTS.":(index?"# ":"")+data[index]);
+        return this.finish(m,Object.hasOwn(EXAMPLES,file) ? EXAMPLES[file].slice(0,3800) :
+          "Use /repo IDENTITY, SOUL, MEMORY or AGENTS for public examples.");
       }
       if(this.epoch(cid)!==epoch) return this.finish(m,null);
       const amount=reservation(messages,tokens,!!m.fid);

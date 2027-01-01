@@ -1,6 +1,6 @@
-# Release 1 • review candidate
+# Engine and offline verification
 
-This folder builds two standalone Worker modules locally from the four harness files. The production entry point, route and deployment scripts are unchanged. No command below deploys anything. Only the two modules named in manifest.json are release candidates. candidate.mjs is an intermediate test input.
+Use the public examples for tests. See the [project guide](../README.md) for isolated private builds.
 
 ## Reproduce the checks
 

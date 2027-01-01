@@ -5,7 +5,7 @@ import {readFileSync} from "node:fs";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 const old=readFileSync(new URL("../../worker/worker.js",import.meta.url),"utf8");
-assert.equal(createHash("sha256").update(old).digest("hex"),"64d8588c419e8f045af6b66e1abccab9a3e70671f2ce8d3e693ece582cd8291e","review any baseline change before testing");
+assert.equal(createHash("sha256").update(old).digest("hex"),"bdb45660ef8723363764a51c072e18688242ba45ce4d702dd2c5181f4ef7c8f3","review any baseline change before testing");
 const next=readFileSync(new URL("../candidate.mjs",import.meta.url),"utf8");
 const limited=readFileSync(new URL("../r1-limited.mjs",import.meta.url),"utf8");
 const full=readFileSync(new URL("../r1-full.mjs",import.meta.url),"utf8");
