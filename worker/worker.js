@@ -607,8 +607,8 @@ export default {
       return Response.json({ method: "sendMessage", chat_id: chat.id,
         text: answer, reply_to_message_id: m.message_id });
     }
-    if (/^\/(memory|forget)\b/i.test(text) || /טופו.*(מה אתה זוכר|תשכח)/.test(text)) {
-      const forget = /^\/forget\b/i.test(text) || /תשכח/.test(text);
+    if (/^\/(memory|forget)\b/i.test(text) || /טופו.*(מה אתה זוכר|מה את זוכרת|תשכחי?)/.test(text)) {
+      const forget = /^\/forget\b/i.test(text) || /תשכחי?/.test(text);
       if (forget) await call("/memory", { chat_id: cid, action: "clear" });
       const answer = forget
         ? (hebrew ? "מחקתי את מה שלמדתי על הצ'אט הזה. מתחילים נקי." : "Cleared what I learned about this chat. Fresh start.")
