@@ -692,6 +692,9 @@ test("incident reserve is direct-only, bounded, shared, expiring and subject to 
  state.bump(key,8500);
  assert.equal(state.reserve(now,60,true),null);
  env.RECOVERY_UTC=day;
+ env.OTHER_NEURONS="10000";assert.equal(state.reserve(now,1,true),null);
+ env.OTHER_NEURONS="1450";assert.equal(state.reserve(now,51,true),null);
+ env.OTHER_NEURONS="100";
  assert.equal(state.reserve(now,60,false),null);
  let n=0;t.mock.method(globalThis,"fetch",async()=>{n++;return Response.json({success:true,result:{response:"ready",usage:{neurons:100}}})});
  assert.equal((await json(send("tofu"))).text,"ready");

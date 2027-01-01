@@ -377,7 +377,7 @@ export class BotState {
         // One incident day only. Preserve all prior debits, including trial holds.
         const recovery=key+":recovery";
         if(!direct || !remote(this.env) || this.env.RECOVERY_UTC!==day(now) ||
-           this.used(recovery)+n>1200)return null;
+           this.used(recovery)+n>Math.min(1200,10000-spare-total))return null;
         this.bump(recovery,n);
         return recovery;
       }
