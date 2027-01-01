@@ -17,8 +17,8 @@ import json, pathlib, sys, time, urllib.request
 ROOT = pathlib.Path.home() / "workspace/telegram-bot"
 STATE = ROOT / "logs/monitor-state.json"
 LOG = ROOT / "logs/monitor.log"
-HEALTH = "https://tg.networkportland.com/health"
-WEBHOOK = "https://tg.networkportland.com/webhook"
+HEALTH = "https://bot.example.invalid/health"
+WEBHOOK = "https://bot.example.invalid/webhook"
 
 
 def check_health():

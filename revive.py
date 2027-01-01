@@ -17,7 +17,7 @@ if not (9 <= now.hour <= 21):
     print("outside daytime"); raise SystemExit
 if state.get("last_date") == now.date().isoformat():
     print("already revived today"); raise SystemExit
-r = subprocess.run(["curl", "-s", "https://tg.networkportland.com/admin/state",
+r = subprocess.run(["curl", "-s", "https://bot.example.invalid/admin/state",
                     "-H", "Content-Type: application/json",
                     "-H", f"x-telegram-bot-api-secret-token: {secret}",
                     "-d", json.dumps({"chat_id": allow["group_chat_ids"][0]})],

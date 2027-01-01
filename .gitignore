@@ -9,3 +9,19 @@ worker/webhook-secret.json
 logs/
 __pycache__/
 media-generation-*
+
+# Personal profiles and generated artifacts
+/IDENTITY.md
+/SOUL.md
+/AGENTS.md
+/MEMORY.md
+/ADMIN.md
+.env*
+.dev.vars*
+.build/
+private/
+*-private/
+*.sqlite*
+*.pem
+*.key
+/r1/prior.mjs

@@ -10,7 +10,7 @@ import llm, memory
 from group_enable import maybe_auto_allowlist
 ROOT=pathlib.Path.home()/"workspace/telegram-bot"
 STATE=ROOT/"state.json"; LOG=ROOT/"logs/updates.log"; HEART=ROOT/"heartbeat.json"
-BOT_USERNAME="ProfessorAI1023_bot"
+BOT_USERNAME="example_bot"
 # Single-instance lock, permanent fix Dec 31, 2026 10:34 PM PT: duplicate
 # supervisors (env-doctor restart while a slow Gemini reply stalled the
 # heartbeat, plus relative-path launches its pgrep missed) fought over

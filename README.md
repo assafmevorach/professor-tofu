@@ -1,31 +1,40 @@
 # Professor Tofu
 
-A Telegram group member with a soul, memory, and agency. She/her, a professor, super intelligent, super funny, sharp wit, playful and a little messy, never sloppy about facts or who said what.
+A Telegram group bot that can join a conversation, remember selected preferences and leave space for people to talk. This repository shares the engine, example prompts and synthetic tests. Each installation supplies its own personality.
 
-## Harness
+## Try it offline
 
-IDENTITY.md, SOUL.md, MEMORY.md, and AGENTS.md are the single source of truth. Deploy embeds all four verbatim into the system prompt and stamps a harness hash in the health endpoint, so the live bot provably runs exactly these files.
+Use Node 24. From the repository root run
 
-MEMORY.md is the mechanism template only. Live learned memory is stored per chat in a Cloudflare Durable Object, isolated by chat, learned only from that chat, inspectable with /memory, /people, /threads, clearable with /forget. No learned group content lives in this repo.
+```sh
+node r1/build.mjs
+node --test r1/tests/r1.test.mjs
+node r1/tests/profile.mjs
+```
 
-## Architecture
+These checks use local fixtures. [Release notes](r1/RELEASE-2.md) explain learning, its limitations, and the optional rollback simulation. The current source is [r1/worker/worker.js](r1/worker/worker.js). The root Python scripts and worker/ directory document the original prototype. Its deployment scripts contain placeholders and are unsuitable for production. The simulation still exercises the earlier Worker for compatibility.
 
-- Cloudflare Worker webhook, Durable Object SQLite state, no bot token in the Worker, replies return as webhook response method.
-- Brain: Gemma 4 26B A4B on Workers AI primary, estimated Neuron self-cap below the free allocation, Gemini 2.5 Flash fallback.
-- Reads every group message, assesses whether she has something real to add, silence is a choice. Explicit mention, name, reply, or command always answers.
-- Speaker identity labeled on every history line and current message.
-- Recent context last 50 messages, 48 hours. Learned notes persist until cleared.
-- Internet search Worker-side with citations, honest fallback.
-- Revives dying conversation occasionally with guessed-interest intellectual topics: AI, philosophy, art, coffee, food, veganism.
-- Image generation and public repo file reading when asked.
-- Daily private review of identity, soul, memory, and agents files for drift, bloat, missing rules, and compaction.
+## Bring your own personality
 
-## Privacy
+Copy the [four examples](templates/) into a separate private checkout. Rename each file from NAME.example.md to NAME.md. Keep that directory outside this repository. From here run
 
-Allowlisted chats only. No cross-chat memory. No private data beyond what was said in that chat. Secrets only as Worker secrets, never in this repo. Learned memory never committed.
+```sh
+node r1/build.mjs --profile ../my-private-profile
+```
 
-## Run your own
+Private output goes to the profile's .build/ directory. Ignore that directory in its repository. Use a reviewed engine revision. Build scripts can read the supplied files. The command never deploys or pushes. The runtime receives exactly IDENTITY, SOUL, MEMORY and AGENTS. Keep ADMIN.md, deployment notes and evaluations separate.
 
-Create a bot with BotFather, set privacy mode off if she should read the group, create allowlist.json from allowlist.example.json, add GEMINI_API_KEY as a Worker secret, set CF_ACCOUNT_ID and CF_ZONE_ID, run worker/deploy.py, set the Telegram webhook to your Worker domain with the generated webhook secret.
+## How it works
 
-Requirements and current state: REQUIREMENTS.md. This repo is meant to build this type of bot.
+1. A Worker authenticates Telegram webhooks and checks the allowed chat before processing a message.
+2. A SQLite Durable Object handles deduplication, chat history, rate limits and a shared inference budget.
+3. The Worker passes selected context to Gemma. It can skip a turn, answer a direct question or offer a short contribution.
+4. With R2 enabled, bounded rules recognize certain preferences and open plans. The bot can miss phrasing and misunderstand jokes. It never retrains the model.
+
+## Privacy and costs
+
+The /repo command in this build serves only public examples. The model sees runtime prompt text and could repeat it. Never put secrets, chat transcripts, real names or administrative details in prompts. Store credentials and chat allowlists as Worker secrets. Keep learned memory in the database. Group command responses are visible to the group. Closed group mode trusts group membership. Obtain consent before enabling it.
+
+Use /learning off to clear your automatic notes and opt out in that chat. /forget resets the chat's active memory. Telegram messages and provider recovery history are separate. During recovery avoid reintroducing forgotten data.
+
+Review provider terms and usage before going live. Application budgets are estimates and do not control account-wide billing. This repository has no automatic deployment. For the technical history see [the review log](REVIEW-LOG.md) and [the original requirements](REQUIREMENTS.md).

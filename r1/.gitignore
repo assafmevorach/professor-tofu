@@ -1,0 +1,6 @@
+candidate.mjs
+verification/node_modules/
+r1-full.mjs
+r1-limited.mjs
+manifest.json
+__pycache__/

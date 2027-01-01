@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deploy tofu-telegram-bot Worker + DO + custom domain.
+"""Deploy example-chat-worker Worker + DO + custom domain.
 Webhook secret generated locally, stored 600, never printed.
 GEMINI_API_KEY is NOT set here: the owner adds it in the dashboard so the
 raw key never passes through chat or this VM. Redeploy preserves it
@@ -13,8 +13,8 @@ from dynamic_credentials import add_surrogate_to_request, read_json_response
 
 ACCT = os.environ["CF_ACCOUNT_ID"]
 ZONE = os.environ["CF_ZONE_ID"]
-HOST = "tg.networkportland.com"
-NAME = "tofu-telegram-bot"
+HOST = "bot.example.invalid"
+NAME = "example-chat-worker"
 ROOT = pathlib.Path.home() / "workspace/telegram-bot"
 SECRET_FILE = ROOT / "worker/webhook-secret.json"
 
@@ -63,7 +63,7 @@ if not exists:
     metadata["migrations"] = {"new_tag": "v1", "new_sqlite_classes": ["BotState"]}
 
 import hashlib
-harness = "\n\n".join((ROOT / name).read_text() for name in
+harness = "\n\n".join((ROOT / 'templates' / name.replace('.md', '.example.md')).read_text() for name in
                        ["IDENTITY.md", "SOUL.md", "MEMORY.md", "AGENTS.md"])
 harness_hash = hashlib.sha256(harness.encode()).hexdigest()[:12]
 code = (ROOT / "worker/worker.js").read_text()

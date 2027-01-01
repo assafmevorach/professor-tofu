@@ -8,7 +8,7 @@ sys.path.insert(0, str(pathlib.Path.home() /
 from telegram_api import call
 
 ROOT = pathlib.Path.home() / "workspace/telegram-bot"
-_req = urllib.request.Request("https://tg.networkportland.com/health",
+_req = urllib.request.Request("https://bot.example.invalid/health",
     headers={"User-Agent": "TelegramBot (like TwitterBot)"})
 health = json.loads(urllib.request.urlopen(_req, timeout=30).read())
 print("health", health)
@@ -25,7 +25,7 @@ for name in ("watchdog.pid", "supervisor.pid"):
         print(name, "not running", type(e).__name__)
 time.sleep(3)
 r = call("setWebhook", {
-    "url": "https://tg.networkportland.com/webhook",
+    "url": "https://bot.example.invalid/webhook",
     "secret_token": wh,
     "allowed_updates": ["message", "my_chat_member"],
     "drop_pending_updates": False})
