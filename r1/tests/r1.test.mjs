@@ -369,8 +369,8 @@ test("UTC day change during photo retrieval cannot spend a prior reservation",as
  await send("/analyze",{photo:[{file_id:"pic"}]});
  assert.equal(calls.length,0);
 });
-test("closed group mode requires a single exact group, ignores DMs and gives stable private labels",async()=>{
- const {env,send,rows,calls,post}=setup();
+test("closed group mode requires a single exact group, ignores DMs and gives stable private labels",async t=>{
+ const {env,send,rows,calls,post,sql}=setup();
  env.ACCESS_MODE="closed-group";delete env.GROUP_MEMBERS;
  assert.equal((await json(send("tofu DM",dm))).method,undefined);
  await send("tofu outsider",{chat:{id:-33,type:"supergroup"}});
@@ -385,5 +385,12 @@ test("closed group mode requires a single exact group, ignores DMs and gives sta
  const activity=id=>post(JSON.stringify({chat_id:id,include_history:true}),auth,"/admin/state");
  assert.equal((await activity(-33)).status,403);
  assert.deepEqual(await json(activity(-22)),{last_ts:null});
+ const now=Date.now(), six=21600000;
+ t.mock.method(Date,"now",()=>now);
+ sql.prepare("UPDATE msgs SET ts=?").run(now-six-6000);
+ const mark=age=>sql.prepare("UPDATE notes SET ts=? WHERE key=?").run(now-age,"activity:-22");
+ mark(six-1);assert.deepEqual(await json(activity(-22)),{last_ts:null});
+ mark(six);assert.deepEqual(await json(activity(-22)),{last_ts:now-six});
+ mark(six+5000);assert.deepEqual(await json(activity(-22)),{last_ts:now-six});
  env.ALLOW_GROUP="-22,-33";assert.equal((await send("tofu")).status,503);
 });

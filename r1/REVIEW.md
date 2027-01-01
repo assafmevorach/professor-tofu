@@ -1,6 +1,6 @@
 # Independent release review
 
-Status: review only. No production switch authorized by this package.
+Follow only with separate operator authorization. Closed-group mode has no private chat replies. Excluding private chats does not remove historical private notes.
 
 ## Evidence to reproduce
 
@@ -15,8 +15,8 @@ Status: review only. No production switch authorized by this package.
 
 1. Recheck the actual current deployment and independent rollback eligibility, Free subscription, refreshed charges, remaining budget and compatible class bindings. Verify the code behind the live router matches the reviewed protocol. Preserve the exact serving version as an emergency option. Avoid migrations, storage recovery, route changes, polling and webhook resets.
 2. Rehearse on a matching compatibility date with synthetic events. Require an independent review of secret separation, rate caps, direct replies, late callbacks, current budget and approval for the switch, smoke test and immediate rollback. Keep the current version serving while preparing replacements.
-3. In a quiet window after the UTC reset, switch to limited first. Check the health profile and fingerprint, unchanged webhook destination and backlog, then one owner-approved DM. Keep the monitor aligned. Do not advance if the old state handler is still serving. No group test.
-4. Only after limited is proven healthy, switch to full. Verify the same signals. On an authentication, storage, provider, billing or duplicate-delivery anomaly, or a missing DM reply within 30 seconds, immediately reselect the proven limited version. Recheck a fresh reply and pending count. If limited itself fails during the first stage, follow the owner's preapproved emergency decision. The original version still has old provider, admin and image behavior.
+3. In a quiet window after the UTC reset, switch to limited first. Check the health profile and fingerprint, unchanged webhook destination and backlog, and build digest against the manifest, then verify authentication rejects an unsigned request. In closed-group mode DMs must be ignored. Exercise that behavior offline, never send a group probe and use aggregate signals with no chat content. Keep the monitor aligned. Do not advance if the old state handler is still serving. No group test.
+4. Only after limited is proven healthy, switch to full. Verify the same signals. On an authentication, storage, provider, billing or duplicate-delivery anomaly, or a failed health check after the version transition settles, immediately reselect the proven limited version. Recheck profile, build, quota and error counts. DM silence is expected in closed-group mode. If limited itself fails during the first stage, follow the owner's preapproved emergency decision. The original version still has old provider, admin and image behavior.
 5. Never roll data back as part of a code rollback. A code switch cannot undo a delivered message or guarantee that an in-flight reply arrived. No promise of zero downtime. Observe again at 1, 5, 15 and 60 minutes and after the next budget reset.
 
 ## Deletion and recovery
