@@ -434,7 +434,7 @@ async function gemma(env, prompt, history, searchResults, imageData) {
 
 async function brain(env, call, prompt, history, searchResults, imageData) {
   // Gemma primary, Gemini fallback on error, timeout, empty reply, or
-  // daily Neuron self-cap. Owner decision Jan 1, 2027.
+  // daily Neuron self-cap. the owner decision Jan 1, 2027.
   if (env.AI) {
     const chars = SYSTEM.length + prompt.length +
       history.slice(-20).reduce((n, e) => n + (e.text || "").length, 0) +
